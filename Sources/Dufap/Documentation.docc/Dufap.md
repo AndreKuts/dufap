@@ -1,22 +1,27 @@
-# Dufap
+# ``Dufap``
 
 Dufap is a lightweight macro-powered View-Action-State architecture for SwiftUI.
 
-It gives you unidirectional flow, testable ViewModels, privacy-safe action logging, deterministic cancellation, and optional tracing without requiring a full application framework.
+Views send typed actions to a view model on the main actor. The view model owns state, and the wrapper forwards changes to SwiftUI.
 
 ## Topics
 
 ### Getting Started
+
+- <doc:Architecture>
+- <doc:Macros>
+- <doc:Runtime>
+
+### Core Types
 
 - ``AnyViewModel``
 - ``ViewModelProtocol``
 - ``ActionProtocol``
 - ``StateProtocol``
 
-### Runtime
+### Plugins and Testing
 
 - ``ActionPlugin``
 - ``ActionTracer``
-- ``CancellationStore``
+- ``CancellableBag``
 - ``ViewModelTester``
-

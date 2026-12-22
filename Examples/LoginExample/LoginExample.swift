@@ -1,17 +1,27 @@
 import Dufap
 import SwiftUI
 
-struct LoginExampleState: StateProtocol {
+nonisolated struct LoginExampleState: StateProtocol {
     var email = ""
     var password = ""
-    var isSubmitEnabled = false
+    var isLoading = false
+    var message = ""
+
+    var isSubmitEnabled: Bool { email.contains("@") && password.count >= 8 }
 }
 
 @Action
-enum LoginExampleAction {
+nonisolated enum LoginExampleAction {
     case emailChanged(String)
     case passwordChanged(String)
     case submitTapped
+
+    var triggerMode: TriggerMode {
+        switch self {
+        case .submitTapped: return .async
+        default: return .sync
+        }
+    }
 }
 
 extension LoginExampleAction: LoggableAction {
@@ -27,9 +37,11 @@ extension LoginExampleAction: LoggableAction {
     }
 }
 
+@MainActor
 @ViewModel(action: LoginExampleAction.self)
 final class LoginExampleViewModel {
     var state = LoginExampleState()
+    private var attempt = 0
 
     func trigger(action: LoginExampleAction.SyncAction) {
         switch action {
@@ -37,17 +49,34 @@ final class LoginExampleViewModel {
             state.email = email
         case .passwordChanged(let password):
             state.password = password
-        case .submitTapped:
-            break
+        }
+    }
+
+    func triggerAsync(action: LoginExampleAction.AsyncAction) async {
+        guard state.isSubmitEnabled else { return }
+        attempt += 1
+        let current = attempt
+        state.isLoading = true
+        state.message = ""
+        defer {
+            if attempt == current { state.isLoading = false }
         }
 
-        state.isSubmitEnabled = state.email.contains("@") && state.password.count >= 8
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            try Task.checkCancellation()
+            state.message = "Demo sign-in complete"
+        } catch {
+            guard !Task.isCancelled else { return }
+            state.message = "Try again"
+        }
     }
 }
 
 @ViewWith(state: LoginExampleState.self, action: LoginExampleAction.self)
 struct LoginExampleView: View {
-    @ObservedObject var viewModel: AnyViewModel<LoginExampleState, LoginExampleAction>
+    @ObservedObject
+    var viewModel: AnyViewModel<LoginExampleState, LoginExampleAction>
 
     init(_ viewModel: AnyViewModel<LoginExampleState, LoginExampleAction>) {
         self.viewModel = viewModel
@@ -56,10 +85,14 @@ struct LoginExampleView: View {
     var body: some View {
         Form {
             TextField("Email", text: viewModel.binding(\.email, onChange: LoginExampleAction.emailChanged))
-            SecureField("Password", text: viewModel.binding(\.password, onChange: LoginExampleAction.passwordChanged))
-            Button("Sign In") { viewModel.trigger(action: .submitTapped) }
-                .disabled(!viewModel.isSubmitEnabled)
+            SecureField(
+                "Password", text: viewModel.binding(\.password, onChange: LoginExampleAction.passwordChanged))
+            Button(viewModel.isLoading ? "Signing In" : "Sign In") {
+                viewModel.trigger(action: .submitTapped)
+            }
+            .disabled(!viewModel.isSubmitEnabled)
+            Text(viewModel.message)
         }
+        .disabled(viewModel.isLoading)
     }
 }
-

@@ -14,9 +14,5 @@
 //  limitations under the License.
 //
 
-
-/**
- `StateProtocol` is a marker protocol for defining any state.
- States represent the current condition or data of the ViewModel.
- */
-public protocol StateProtocol: Equatable { }
+/// A snapshot of the data exposed by a view model.
+public protocol StateProtocol: Equatable {}

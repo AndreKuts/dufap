@@ -1,16 +1,17 @@
 import Dufap
 import SwiftUI
 
-struct CounterState: StateProtocol {
+nonisolated struct CounterState: StateProtocol {
     var count = 0
 }
 
 @Action
-enum CounterAction {
+nonisolated enum CounterAction {
     case increment
     case decrement
 }
 
+@MainActor
 @ViewModel(action: CounterAction.self)
 final class CounterViewModel {
     var state = CounterState()
@@ -27,7 +28,8 @@ final class CounterViewModel {
 
 @ViewWith(state: CounterState.self, action: CounterAction.self)
 struct CounterExampleView: View {
-    @ObservedObject var viewModel: AnyViewModel<CounterState, CounterAction>
+    @ObservedObject
+    var viewModel: AnyViewModel<CounterState, CounterAction>
 
     init(_ viewModel: AnyViewModel<CounterState, CounterAction>) {
         self.viewModel = viewModel
@@ -41,4 +43,3 @@ struct CounterExampleView: View {
         }
     }
 }
-

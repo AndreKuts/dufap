@@ -17,165 +17,102 @@
 import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
-import SwiftDiagnostics
 
 public enum ActionMacro: MemberMacro, ExtensionMacro {
-
     public static func expansion(
         of node: AttributeSyntax,
         providingMembersOf declaration: some DeclGroupSyntax,
+        conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [DeclSyntax] {
-
-        guard let enumDecl = declaration.as(EnumDeclSyntax.self) else {
-            context.diagnose(Diagnostic(
-                node: Syntax(node),
-                message: SimpleDiagnostic(message: "`@Action` can only be applied to an enum. Use `@Action enum MyAction { ... }`.")
-            ))
+        guard let action = declaration.as(EnumDeclSyntax.self) else {
+            context.reportError(
+                "`@Action` can only be applied to an enum. Use `@Action enum MyAction { ... }`.", at: node)
+            return []
+        }
+        guard node.arguments?.as(LabeledExprListSyntax.self)?.isEmpty != false else {
+            context.reportError(
+                "`@Action` does not take arguments. Use `@Action enum MyAction { ... }`.", at: node)
             return []
         }
 
-        if node.arguments != nil {
-            context.diagnose(Diagnostic(
-                node: Syntax(node),
-                message: SimpleDiagnostic(message: "`@Action` does not take arguments. Use `@Action enum MyAction { ... }`.")
-            ))
+        let members = action.memberBlock.members
+        if let block = members.conditionalCases {
+            context.reportError("Move `#if` outside the `@Action` enum to select its cases.", at: block)
+            return []
+        }
+        let cases = members.compactMap { $0.decl.as(EnumCaseDeclSyntax.self) }.flatMap(\.elements)
+        let names = Set(cases.map { $0.name.caseName })
+        guard names.count == cases.count else {
+            context.reportError("`@Action` requires distinct case names. Rename overloaded cases.", at: node)
             return []
         }
 
-        let originalEnumName = enumDecl.name.text
+        let properties = members.compactMap { $0.decl.as(VariableDeclSyntax.self) }
+            .filter { !$0.modifiers.contains { $0.name.text == "static" } }
+            .flatMap(\.bindings)
+        func property(_ name: String) -> PatternBindingSyntax? {
+            properties.first { $0.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == name }
+        }
 
-        let syncDecl = "typealias SA = SyncAction"
-        let neverSync = "typealias SA = Never"
-
-        let neverAsync = "typealias AA = Never"
-        let asyncDecl = "typealias AA = AsyncAction"
-
-        let members = enumDecl.memberBlock.members
-        let allCasesWithTypes = makeCaseWithTypes(memberList: members)
-        let totalCount = allCasesWithTypes.count
-        let cases = allCasesWithTypes
-            .map { "    case .\($0.name): return \"cancel_\($0.name)\"" }
-            .joined(separator: "\n")
-
-        let cancelIDDecl = """
-        var cancelID: String {
-            switch self {
-        \(cases)
+        var asyncNames: Set<String> = []
+        if let mode = property("triggerMode") {
+            guard let parsed = asyncCases(in: mode, names: names) else {
+                context.reportError(
+                    "Use `.sync`, `.async` or an exhaustive `switch self` in `triggerMode`. "
+                        + "Match each case by name without conditions.",
+                    at: mode)
+                return []
             }
+            asyncNames = parsed
         }
-        """
 
-        guard let triggerModeVarDecl = members.first(
-            where: {
-                $0.decl.is(VariableDeclSyntax.self)
-                && $0.decl.as(VariableDeclSyntax.self)?.bindings.first?.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == "triggerMode"
+        let access = declaration.witnessAccess
+        var result: [DeclSyntax] = []
+        // Reserve the default witness so a separate extension cannot silently change the mode.
+        if property("triggerMode") == nil {
+            result.append("\(raw: access)var triggerMode: TriggerMode { .sync }")
+        }
+        if property("actionName") == nil {
+            let labels = cases.map { element in
+                let name = element.name.text
+                let label = element.name.caseName
+                return "case .\(name): return \"\(label)\""
             }
-        ) else {
-
-            let result = [
-                cancelIDDecl,
-                makeEnum(name: "SyncAction", cases: allCasesWithTypes, totalCount: totalCount, originalEnumName: originalEnumName),
-                makeEnum(name: "AsyncAction", cases: [], totalCount: totalCount, originalEnumName: originalEnumName),
-                allCasesWithTypes.isEmpty ? neverSync : syncDecl,
-                neverAsync,
-            ]
-            .compactMap { $0 }
-            .map { DeclSyntax(stringLiteral: $0) }
-
-            return result
-        }
-
-        guard let switchCases = triggerModeVarDecl.decl
-            .as(VariableDeclSyntax.self)?
-            .bindings
-            .first(where: { $0.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == "triggerMode"})?
-            .accessorBlock?
-            .accessors
-            .as(CodeBlockItemListSyntax.self)?
-            .first?
-            .item
-            .as(ExpressionStmtSyntax.self)?
-            .expression
-            .as(SwitchExprSyntax.self)?
-            .cases
-        else {
-            context.diagnose(Diagnostic(
-                node: Syntax(node),
-                message: SimpleDiagnostic(message: "`triggerMode` must be a computed property that switches on `self` and returns `.sync` or `.async`.")
-            ))
-            return []
-        }
-
-        var syncCases: [CaseInfo] = []
-        var asyncCases: [CaseInfo] = []
-        var handeledNames: [String] = []
-
-        for switchCase in switchCases {
-            if let caseSyntax = switchCase.as(SwitchCaseSyntax.self),
-               let name = caseSyntax.statements.first?.item.as(ReturnStmtSyntax.self)?.expression?.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
-               let caseItems = caseSyntax.label.as(SwitchCaseLabelSyntax.self)?.caseItems {
-
-                let caseItemNames = caseItems.compactMap { $0.pattern.as(ExpressionPatternSyntax.self)?.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text }
-
-                if name == "sync" {
-                    for caseItemName in caseItemNames {
-                        if let caseWithType = allCasesWithTypes.first(where: { $0.name == caseItemName }) {
-                            syncCases.append(caseWithType)
-                            handeledNames.append(caseItemName)
-                        }
-                    }
-                } else
-
-                if name == "async" {
-                    for caseItemName in caseItemNames {
-                        if let caseWithType = allCasesWithTypes.first(where: { $0.name == caseItemName }) {
-                            asyncCases.append(caseWithType)
-                            handeledNames.append(caseItemName)
-                        }
+            result.append(
+                """
+                \(raw: access)var actionName: String {
+                    switch self {
+                    \(raw: labels.joined(separator: "\n"))
                     }
                 }
-
-                else {
-                    context.diagnose(Diagnostic(
-                        node: Syntax(switchCase),
-                        message: SimpleDiagnostic(message: "`triggerMode` only supports `.sync` and `.async`.")
-                    ))
-                    return []
-                }
-
-            } else
-
-            if let defaulLabel = switchCase.as(SwitchCaseSyntax.self)?.label.as(SwitchDefaultLabelSyntax.self),
-               defaulLabel.defaultKeyword.text == "default",
-               let defaulReturn = switchCase.as(SwitchCaseSyntax.self)?.statements.first?.item.as(ReturnStmtSyntax.self)?.expression?.as(MemberAccessExprSyntax.self)?.declName.baseName.text {
-
-                let unhendeledCases = allCasesWithTypes.filter { !handeledNames.contains($0.name) }
-
-                if defaulReturn == "sync" {
-                    syncCases.append(contentsOf: unhendeledCases)
-                } else if defaulReturn == "async" {
-                    asyncCases.append(contentsOf: unhendeledCases)
-                } else {
-                    context.diagnose(Diagnostic(
-                        node: Syntax(switchCase),
-                        message: SimpleDiagnostic(message: "`triggerMode` only supports `.sync` and `.async`.")
-                    ))
-                    return []
-                }
-            }
+                """)
         }
 
-        let result = [
-            cancelIDDecl,
-            makeEnum(name: "SyncAction", cases: syncCases, totalCount: totalCount, originalEnumName: originalEnumName),
-            makeEnum(name: "AsyncAction", cases: asyncCases, totalCount: totalCount, originalEnumName: originalEnumName),
-            syncCases.isEmpty ? neverSync : syncDecl,
-            asyncCases.isEmpty ? neverAsync : asyncDecl,
-        ]
-        .compactMap { $0 }
-        .map { DeclSyntax(stringLiteral: $0) }
+        let sync = cases.filter { !asyncNames.contains($0.name.caseName) }
+        let async = cases.filter { asyncNames.contains($0.name.caseName) }
+        for (type, elements) in [("SyncAction", sync), ("AsyncAction", async)] where !elements.isEmpty {
+            let conversions = elements.map(conversion).joined(separator: "\n")
+            let fallback = elements.count == cases.count ? "" : "\ndefault: return nil"
+            let declarations = elements.map {
+                "case \($0.name.text)\($0.parameterClause?.trimmedDescription ?? "")"
+            }
+            result.append(
+                """
+                \(raw: access)enum \(raw: type): \(raw: type)Protocol {
+                    \(raw: access)init?(from original: any ActionProtocol) {
+                        guard let original = original as? \(action.name.trimmed) else { return nil }
+                        switch original {
+                        \(raw: conversions + fallback)
+                        }
+                    }
 
+                    \(raw: declarations.joined(separator: "\n"))
+                }
+                """)
+        }
+        result.append("\(raw: access)typealias SA = \(raw: sync.isEmpty ? "Never" : "SyncAction")")
+        result.append("\(raw: access)typealias AA = \(raw: async.isEmpty ? "Never" : "AsyncAction")")
         return result
     }
 
@@ -186,130 +123,79 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
         conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
-        guard declaration.is(EnumDeclSyntax.self), node.arguments == nil else {
-            return []
-        }
-
-        let syntax: DeclSyntax = "extension \(type.trimmed): ActionProtocol { }"
-        return [syntax.cast(ExtensionDeclSyntax.self)]
+        guard let action = declaration.as(EnumDeclSyntax.self),
+            action.memberBlock.members.conditionalCases == nil,
+            node.arguments?.as(LabeledExprListSyntax.self)?.isEmpty != false
+        else { return [] }
+        return [try ExtensionDeclSyntax("extension \(type.trimmed): ActionProtocol { }")]
     }
 
-    private static func makeEnum(name: String, cases: [CaseInfo], totalCount: Int, originalEnumName: String) -> String? {
-        guard !cases.isEmpty else {
-            return nil
+    private static func conversion(_ element: EnumCaseElementSyntax) -> String {
+        let name = element.name.text
+        guard let params = element.parameterClause?.parameters else {
+            return "case .\(name): self = .\(name)"
         }
-
-        let sortedCases = cases.sorted { $0.name < $1.name }
-        let casesDecl = sortedCases
-            .map { $0.asString() }
-            .joined(separator: "\n")
-
-        let nameDecl = "\(name)Protocol"
-
-        let initCases = sortedCases.map { caseInfo -> String in
-            guard let params = caseInfo.parameters, !params.isEmpty else {
-                return "    case .\(caseInfo.name): self = .\(caseInfo.name)"
-            }
-
-            let pattern = params.enumerated().map { idx, param in
-                let varName = param.secondName ?? param.firstName ?? "param\(idx)"
-                return "let \(varName)"
-            }
-            .joined(separator: ", ")
-
-            let initArgs = params.enumerated().map { idx, param in
-                let label = param.firstName ?? "_"
-                let varName = param.secondName ?? param.firstName ?? "param\(idx)"
-                return "\(label): \(varName)"
-            }
-            .joined(separator: ", ")
-
-            return "    case .\(caseInfo.name)(\(pattern)): self = .\(caseInfo.name)(\(initArgs))"
-        }
-        .joined(separator: "\n")
-
-        let defaultNil = cases.count == totalCount ? "" : "default: return nil"
-        let initDecl = """
-
-        init?(from original: any ActionProtocol) {
-            guard let original = original as? \(originalEnumName) else { return nil }
-            switch original {
-            \(initCases)
-            \(defaultNil)
-            }
-        }
-        """
-
-        return """
-        enum \(name): \(nameDecl) {
-        \(initDecl)
-
-        \(casesDecl)
-        }
-        """
-    }
-
-    private static func makeCaseWithTypes(memberList: MemberBlockItemListSyntax) -> [CaseInfo] {
-        var cases: [CaseInfo] = []
-
-        for block in memberList {
-            guard let enumCase = block.decl.as(EnumCaseDeclSyntax.self) else { continue }
-
-            for element in enumCase.elements {
-                let name = element.name.text
-                let parameters: [CaseParameterInfo]? = element.parameterClause?.parameters.map { param in
-                    let firstName = param.firstName?.text
-                    let secondName = param.secondName?.text
-                    let type = param.type.trimmedDescription
-                    let defaultValue = param.defaultValue?.value.trimmedDescription ?? nil
-
-                    return CaseParameterInfo(
-                        firstName: firstName,
-                        secondName: secondName,
-                        type: type,
-                        defaultValue: defaultValue
-                    )
-                }
-
-                cases.append(CaseInfo(name: name, parameters: parameters))
-            }
-        }
-
-        return cases
-    }
-}
-
-extension SyntaxProtocol {
-    var trimmedDescription: String {
-        self.description.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
-struct CaseInfo {
-
-    let name: String
-    let parameters: [CaseParameterInfo]?
-
-    func asString() -> String {
-        guard let parameters, !parameters.isEmpty else {
-            return "case \(name)"
-        }
-
-        let paramList = parameters.map { param -> String in
-            let first = param.firstName ?? "_"
-            let second = param.secondName.map { " \($0)" } ?? ""
-            let type = param.type
-            let defaultVal = param.defaultValue.map { " = \($0)" } ?? ""
-            return "\(first)\(second): \(type)\(defaultVal)"
+        // Positional bindings avoid collisions with keywords, labels and repeated underscores.
+        let pattern = params.enumerated().map { "let value\($0.offset)" }.joined(separator: ", ")
+        let args = params.enumerated().map { index, param in
+            let label = param.firstName?.text ?? "_"
+            return label == "_" ? "value\(index)" : "\(label): value\(index)"
         }.joined(separator: ", ")
+        return "case .\(name)(\(pattern)): self = .\(name)(\(args))"
+    }
 
-        return "case \(name)(\(paramList))"
+    private static func asyncCases(in property: PatternBindingSyntax, names: Set<String>) -> Set<String>? {
+        guard let body = property.accessorBlock?.accessors.as(CodeBlockItemListSyntax.self),
+            let expression = singleExpression(body)
+        else { return nil }
+        if let async = mode(expression) { return async ? names : [] }
+        guard let selection = expression.as(SwitchExprSyntax.self),
+            selection.subject.trimmedDescription == "self"
+        else { return nil }
+
+        var remaining = names
+        var asyncNames: Set<String> = []
+        for branch in selection.cases {
+            guard let clause = branch.as(SwitchCaseSyntax.self),
+                let value = singleExpression(clause.statements),
+                let async = mode(value)
+            else { return nil }
+            if let label = clause.label.as(SwitchCaseLabelSyntax.self) {
+                for item in label.caseItems {
+                    guard item.whereClause == nil,
+                        let member = item.pattern.as(ExpressionPatternSyntax.self)?.expression.as(
+                            MemberAccessExprSyntax.self),
+                        let name = remaining.remove(member.declName.baseName.caseName)
+                    else { return nil }
+                    if async { asyncNames.insert(name) }
+                }
+            } else {
+                if async { asyncNames.formUnion(remaining) }
+                remaining.removeAll()
+            }
+        }
+        return remaining.isEmpty ? asyncNames : nil
+    }
+
+    private static func singleExpression(_ body: CodeBlockItemListSyntax) -> ExprSyntax? {
+        guard body.count == 1, let item = body.first?.item else { return nil }
+        return item.as(ExprSyntax.self)
+            ?? item.as(ExpressionStmtSyntax.self)?.expression
+            ?? item.as(ReturnStmtSyntax.self)?.expression
+    }
+
+    private static func mode(_ expression: ExprSyntax) -> Bool? {
+        guard let member = expression.as(MemberAccessExprSyntax.self),
+            member.base == nil || member.base?.trimmedDescription == "TriggerMode"
+        else { return nil }
+        switch member.declName.baseName.text {
+        case "async": return true
+        case "sync": return false
+        default: return nil
+        }
     }
 }
 
-struct CaseParameterInfo {
-    let firstName: String?
-    let secondName: String?
-    let type: String
-    let defaultValue: String?
+private extension TokenSyntax {
+    var caseName: String { identifier?.name ?? text }
 }

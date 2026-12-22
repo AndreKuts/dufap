@@ -14,11 +14,11 @@
 //  limitations under the License.
 //
 
-import Foundation
 import Dufap
+import Foundation
 
 struct MockState: StateProtocol, Identifiable {
-    var id: UUID = UUID()
+    var id = UUID()
     var value: Int
     var text: String
 }

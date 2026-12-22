@@ -1,13 +1,13 @@
 import Dufap
 import SwiftUI
 
-struct AsyncLoadingState: StateProtocol {
+nonisolated struct AsyncLoadingState: StateProtocol {
     var isLoading = false
     var title = "Ready"
 }
 
 @Action
-enum AsyncLoadingAction {
+nonisolated enum AsyncLoadingAction {
     case refresh
 
     var triggerMode: TriggerMode {
@@ -25,25 +25,30 @@ struct AsyncLoadingService {
     }
 }
 
+@MainActor
 @ViewModel(action: AsyncLoadingAction.self)
 final class AsyncLoadingViewModel {
     var state = AsyncLoadingState()
     private let service = AsyncLoadingService()
+    private var generation = 0
 
     func triggerAsync(action: AsyncLoadingAction.AsyncAction) async {
         switch action {
         case .refresh:
+            generation += 1
+            let request = generation
             state.isLoading = true
+            defer {
+                if request == generation { state.isLoading = false }
+            }
 
             do {
                 let title = try await service.loadTitle()
                 guard !Task.isCancelled else { return }
                 state.title = title
-                state.isLoading = false
             } catch {
                 guard !Task.isCancelled else { return }
                 state.title = "Failed"
-                state.isLoading = false
             }
         }
     }
@@ -51,7 +56,8 @@ final class AsyncLoadingViewModel {
 
 @ViewWith(state: AsyncLoadingState.self, action: AsyncLoadingAction.self)
 struct AsyncLoadingExampleView: View {
-    @ObservedObject var viewModel: AnyViewModel<AsyncLoadingState, AsyncLoadingAction>
+    @ObservedObject
+    var viewModel: AnyViewModel<AsyncLoadingState, AsyncLoadingAction>
 
     init(_ viewModel: AnyViewModel<AsyncLoadingState, AsyncLoadingAction>) {
         self.viewModel = viewModel
@@ -60,8 +66,7 @@ struct AsyncLoadingExampleView: View {
     var body: some View {
         VStack {
             Text(viewModel.title)
-            Button("Refresh") { viewModel.trigger(action: .refresh) }
-                .disabled(viewModel.isLoading)
+            Button(viewModel.isLoading ? "Restart" : "Refresh") { viewModel.trigger(action: .refresh) }
         }
     }
 }

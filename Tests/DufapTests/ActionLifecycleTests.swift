@@ -14,12 +14,11 @@
 //  limitations under the License.
 //
 
-import XCTest
 import Dufap
+import XCTest
 
 @MainActor
 final class ActionLifecycleTests: XCTestCase {
-
     override func setUp() {
         super.setUp()
         ActionPluginRegistry.removeAll()
@@ -30,7 +29,7 @@ final class ActionLifecycleTests: XCTestCase {
         super.tearDown()
     }
 
-    func test_ActionTracerRecordsSyncLifecycle() {
+    func testActionTracerRecordsSyncLifecycle() {
         let tracer = ActionTracer()
         let viewModel = AnyViewModel(MockViewModel(state: MockState(value: 0, text: "")))
 
@@ -40,36 +39,33 @@ final class ActionLifecycleTests: XCTestCase {
 
         let traces = tracer.traces
         XCTAssertEqual(traces.map(\.phase), [.willTrigger, .didTrigger])
-        XCTAssertEqual(traces.last?.actionDescription, "sync(10)")
+        XCTAssertEqual(traces.last?.actionDescription, "sync")
         XCTAssertNotNil(traces.last?.duration)
     }
 
-    func test_ActionTracerRecordsCancellationLifecycle() async {
-        let tracer = ActionTracer()
-        let viewModel = AnyViewModel(MockViewModel(state: MockState(value: 0, text: "")))
+    func testTracerKeepsOrderedBoundedSnapshotsAndUsesSuppliedMetadata() {
+        let tracer = ActionTracer(limit: 3)
+        for value in 0..<7 {
+            tracer.receive(
+                .init(
+                    phase: .didTrigger, action: MockAction.sync(value),
+                    timestamp: Date(timeIntervalSince1970: Double(value)),
+                    actionDescription: "masked", duration: 0.5
+                ))
+        }
 
-        ActionPluginRegistry.register(tracer)
+        let snapshot = tracer.traces
+        XCTAssertEqual(snapshot.map(\.timestamp.timeIntervalSince1970), [4, 5, 6])
+        XCTAssertTrue(snapshot.allSatisfy { $0.actionDescription == "masked" && $0.duration == 0.5 })
 
-        XCTAssertEqual(
-            MockAction.asyncDelayed("first", 500_000_000).cancelID,
-            MockAction.asyncDelayed("second", 10_000_000).cancelID
-        )
-        viewModel.trigger(action: .asyncDelayed("first", 500_000_000))
-        viewModel.trigger(action: .asyncDelayed("second", 10_000_000))
+        tracer.removeAll()
+        XCTAssertTrue(tracer.traces.isEmpty)
 
-        try? await Task.sleep(nanoseconds: 100_000_000)
-
-        XCTAssertTrue(
-            tracer.traces.contains { $0.phase == .didCancel },
-            "\(tracer.traces.map(\.phase))"
-        )
-        XCTAssertTrue(
-            tracer.traces.contains { $0.phase == .didTrigger },
-            "\(tracer.traces.map(\.phase))"
-        )
+        tracer.receive(.init(phase: .didTrigger, action: MockAction.increment))
+        XCTAssertEqual(tracer.traces.map(\.phase), [.didTrigger])
     }
 
-    func test_ViewModelTesterSendsActionsAndExposesState() async {
+    func testViewModelTesterSendsActionsAndExposesState() async {
         let tester = ViewModelTester(MockViewModel(state: MockState(value: 0, text: "")))
 
         let state = await tester.send(.sync(42))

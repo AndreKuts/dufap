@@ -16,94 +16,43 @@
 
 import Foundation
 
-/**
- `ActionPlugin` is a protocol for observing the lifecycle of actions.
-
- Implementers can hook into the triggering process to log, monitor, or modify behaviour.
- */
-public protocol DufapPlugin {
+/// Observes dispatch and its outcome inline on the main actor.
+public protocol ActionPlugin: Sendable {
+    @MainActor
     func receive(_ event: ActionLifecycleEvent)
 }
 
-public protocol ActionPlugin: DufapPlugin {
-
-    /**
-     Called immediately before an action is triggered.
-     - Parameter action: The action about to be triggered.
-     */
-    func willTrigger(action: any ActionProtocol)
-
-    /**
-     Called immediately after an action has been triggered.
-     - Parameter action: The action that was triggered.
-     */
-    func didTrigger(action: any ActionProtocol)
-
-    func didCancel(action: any ActionProtocol)
-
-    func didFail(action: any ActionProtocol, errorDescription: String?)
-}
-
-public extension ActionPlugin {
-
-    func receive(_ event: ActionLifecycleEvent) {
-        switch event.phase {
-        case .willTrigger:
-            willTrigger(action: event.action)
-        case .didTrigger:
-            didTrigger(action: event.action)
-        case .didCancel:
-            didCancel(action: event.action)
-        case .didFail:
-            didFail(action: event.action, errorDescription: event.errorDescription)
-        }
-    }
-
-    func didCancel(action: any ActionProtocol) { }
-
-    func didFail(action: any ActionProtocol, errorDescription: String?) { }
-}
-
-
-/// A thread-safe global registry for managing `ActionPlugin` instances.
+/// A thread-safe registry of plugins shared by all view models.
 public enum ActionPluginRegistry {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var plugins: [ActionPlugin] = []
 
-    // Synchronized manually by `queue` (concurrent reads, barrier writes), so the
-    // compiler's global-mutable-state check is opted out of explicitly.
-    nonisolated(unsafe) private static var plugins = [ActionPlugin]()
-    private static let queue = DispatchQueue(label: "ActionPluginRegistry.queue", attributes: .concurrent)
-
-    /// Registers a plugin in a thread-safe way.
-    /// - Parameter plugin: The `ActionPlugin` to add to the registry.
+    /// Registers each object once by identity and each value plugin once by type.
     public static func register(_ plugin: ActionPlugin) {
-        queue.sync(flags: .barrier) {
-            plugins.append(plugin)
+        let isObject = type(of: plugin) is AnyObject.Type
+        lock.withLock {
+            let duplicate = plugins.contains { existing in
+                guard type(of: existing) == type(of: plugin) else { return false }
+                return !isObject || (existing as AnyObject) === (plugin as AnyObject)
+            }
+            if !duplicate { plugins.append(plugin) }
         }
     }
 
-    /// Returns a snapshot of all registered plugins.
-    /// - Returns: A thread-safe copy of the plugin array.
+    /// Returns the current plugins in registration order.
     public static func all() -> [ActionPlugin] {
-        queue.sync {
-            plugins
-        }
+        lock.withLock { plugins }
     }
 
-    /// Returns registered plugins, or `nil` when the registry is empty.
-    /// Use this in hot paths to avoid plugin lifecycle work when no plugins are installed.
-    public static func allIfNotEmpty() -> [ActionPlugin]? {
-        queue.sync {
-            plugins.isEmpty ? nil : plugins
-        }
-    }
-
+    /// Removes all registrations. In-flight actions retain their original plugin snapshots.
     public static func removeAll() {
-        queue.sync(flags: .barrier) {
-            plugins.removeAll()
-        }
+        // Release plugins outside the lock. Their deinitializers may query the registry.
+        var removed: [ActionPlugin] = []
+        lock.withLock { swap(&plugins, &removed) }
     }
 
-    public static func send(_ event: ActionLifecycleEvent, to plugins: [ActionPlugin]?) {
-        plugins?.forEach { $0.receive(event) }
+    @MainActor
+    static func send(_ event: ActionLifecycleEvent, to plugins: [ActionPlugin]) {
+        for plugin in plugins { plugin.receive(event) }
     }
 }

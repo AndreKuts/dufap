@@ -1,85 +1,41 @@
-#  Dufap is an Xcode Package for Architecture Patterns.
+# Dufap
 
-### D - Declarative
-### U - Unidirectional
-### F - Functional
-### A - Architectural
-### P - Pattern
+Dufap is a macro-powered View-Action-State architecture for SwiftUI. Each screen sends typed actions to a main-actor view model and observes its state.
 
+[Run Fieldnotes](Demo/README.md) | [Examples](Examples/README.md) | [Architecture](Sources/Dufap/Documentation.docc/Architecture.md) | [Runtime](Sources/Dufap/Documentation.docc/Runtime.md) | [MVVM comparison](Benchmarks/README.md)
 
-# Overview
-This Xcode package implements the View-Action-State MVVM architectural pattern for iOS applications, designed to streamline and enhance the management of user interactions and state changes within the app. 
-The View-Action-State MVVM pattern introduces a clear separation between the view's actions and its state, providing a more structured approach to handling user interactions and updating the UI. 
+**4.0.0-rc.1** is a release candidate. See the [release notes](CHANGELOG.md) and [migration guide](#migration-from-30) before upgrading.
 
-This approach combines elements of Redux and MVVM to utilize best practices from both frameworks.
+## When to use Dufap
 
-Dufap is a lightweight macro-powered View-Action-State architecture for SwiftUI. It gives you unidirectional flow and testable ViewModels without the complexity of a full TCA setup.
+Use Dufap for SwiftUI screens where typed user actions, cancellation and tracing are worth a macro dependency. For a small screen with local state, plain SwiftUI is usually enough. Dufap does not manage your services or require a global store.
 
-## Why Dufap
+## Data flow
 
-Dufap is for apps that want explicit actions, focused state, testable ViewModels, and less boilerplate. It is not trying to replace TCA for every app; it is a smaller architecture layer for teams that like MVVM but want a clearer unidirectional flow.
+![View, action and state flow](https://github.com/user-attachments/assets/45a8cdfa-da99-4b98-874d-5e4c917839ed)
 
-Use Dufap when:
-- Your SwiftUI screens already fit a ViewModel shape.
-- You want state changes to happen through explicit actions.
-- You want macro-generated boilerplate without hiding the architecture.
-- You need privacy-safe logging, cancellation, and tracing hooks.
-
-Avoid Dufap when:
-- You need a full reducer/effect/dependency framework across the whole app.
-- Your app already uses TCA deeply.
-- A screen is simple enough that plain SwiftUI state is clearer.
-
-Compared with MVVM, Dufap makes user events explicit through actions. Compared with Redux, it keeps state local to ViewModels instead of forcing one global store. Compared with TCA, it keeps the core smaller and closer to regular SwiftUI ViewModels.
-
-Inspired by these resources: 
-
-### ViewState MVVM 
-- https://github.com/quickbirdeng/SwiftUI-Architectures
-- https://quickbirdstudios.com/blog/swiftui-architecture-redux-mvvm/
-### TCA
-- https://github.com/pointfreeco/swift-composable-architecture
-- https://www.pointfree.co/collections/composable-architecture
-
-
-## Visual diagrams:
-
-![Dufap drawio](https://github.com/user-attachments/assets/45a8cdfa-da99-4b98-874d-5e4c917839ed)
-
-
-## Key Concepts
-  - **Action**: Represents user interactions or events that the ViewModel needs to handle. Actions are sent from the View to the ViewModel to initiate data processing or state changes.
-  - **State**: A structure that encapsulates the state of the View. The ViewModel updates the State based on the actions received and the current state.
-  - **ViewModel**: The intermediary between the Model and the View. It processes user actions, interacts with the Model, and updates the State. The ViewModel exposes actions that the View can invoke and publishes state changes.
-  - **View**: The user interface layer that displays the data and captures user interactions. The view binds to the ViewModel and updates itself based on the State changes.
-  - **Model**: The data layer of the application, is responsible for managing the data and business logic. It handles data retrieval, persistence, and any other data-related operations.
-
-## Benefits of View-Action-State MVVM
-  - Clear Separation of Concerns: By isolating actions and state, this pattern ensures a clean separation between user interactions and UI state, enhancing modularity and maintainability.
-  - Enhanced State Management: The ViewState pattern provides a clear and consistent way to manage UI state, making it easier to understand and debug state changes.
-  - Improved Testability: Actions and state updates can be tested independently, ensuring that the ViewModel behaves correctly under different scenarios.
-  - Scalable Architecture: This pattern is suitable for applications of all sizes, from simple apps to complex, large-scale projects, providing a scalable and maintainable architecture.
-
-## Features
-
-- State updates should only occur in the ViewModel layer as the View layer only has visibility for reading State.
-- Receiving state changes occurs on the Main thread by default, so it's safe to update from any thread.
-- Macros are useful for reducing the number of lines of code.
-- Protected state the updates.
+1. A view sends a typed action from a control or binding.
+2. The concrete view model handles it and updates its state on the main actor.
+3. `AnyViewModel` forwards change notifications. SwiftUI reads the model's current state.
 
 ## Macros
-- @ViewWith: Use this macro to create a SwiftUI view that integrates with your ViewModel
-- @ViewModel: Use this macro to create a ViewModel that adheres to the ViewModelProtocol.
-- @Action: Use this macro to create an action for ViewModel
-- Pathable: Automatically generates `Hashable`, `Equatable`, and `Identifiable` conformance for navigation enums, either by case identity or by full value identity.
+
+- `@ViewWith` connects a SwiftUI struct to `ViewProtocol`. Declare the observed view model and its initializer in your view.
+- `@ViewModel` adds state publication and `ViewModelProtocol` conformance to a `@MainActor` class. Import `Combine` or `SwiftUI` in the same file for `Published`.
+- `@Action` generates typed inputs for sync and async handlers from an enum. Actions default to sync. Declare `triggerMode` in the enum body, not an extension. For mixed modes, switch on `self` inside `triggerMode` and return `.sync` or `.async` per case.
+- `@Pathable` adds `Hashable`, `Equatable` and `Identifiable` to navigation enums.
 
 ### Pathable identity
 
 `@Pathable` defaults to `.case` identity. This keeps the original Dufap behavior: equality, hashing, and `id` are based only on the enum case index. Associated values are ignored, so this mode works even when payloads are not `Hashable`.
 
 ```swift
+nonisolated struct ProfileDraft {
+    var name: String
+}
+
 @Pathable
-enum Route {
+nonisolated enum Route {
     case home
     case profile(ProfileDraft)
 }
@@ -89,7 +45,7 @@ Use `@Pathable(.value)` when associated values are part of the route identity. I
 
 ```swift
 @Pathable(.value)
-enum Route {
+nonisolated enum Route {
     case home
     case profile(id: String)
 }
@@ -102,23 +58,33 @@ Macros reduce boilerplate but keep the generated architecture explicit.
 You write:
 
 ```swift
+import Combine
+import Dufap
+
+nonisolated struct CounterState: StateProtocol {
+    var count = 0
+}
+
 @Action
-enum CounterAction {
+nonisolated enum CounterAction {
     case increment
 }
 
+@MainActor
 @ViewModel(action: CounterAction.self)
 final class CounterViewModel {
     var state = CounterState()
+
+    func trigger(action: CounterAction.SyncAction) {
+        state.count += 1
+    }
 }
 ```
 
-Dufap generates the action subtypes used for routing:
+For this sync action, `@Action` generates a payload-free `actionName` and the following members inside `CounterAction`:
 
 ```swift
 enum SyncAction: SyncActionProtocol {
-    case increment
-
     init?(from original: any ActionProtocol) {
         guard let original = original as? CounterAction else { return nil }
         switch original {
@@ -126,289 +92,158 @@ enum SyncAction: SyncActionProtocol {
             self = .increment
         }
     }
+
+    case increment
 }
 
 typealias SA = SyncAction
 typealias AA = Never
 ```
 
-And the ViewModel support needed by `AnyViewModel`:
+The model gains `@Published` on its stored state, `typealias A = CounterAction`, a cancellation bag, a state publisher and this conformance.
 
 ```swift
-extension CounterViewModel: ViewModelProtocol { }
+extension CounterViewModel: ViewModelProtocol {}
 ```
 
 ## Installation
 
-To integrate Dufap into your Swift project, you can use the Swift Package Manager. Add the following to your `Package.swift` dependencies:
+Dufap 4 requires Swift 6.2 or later (Xcode 26+). SwiftPM can resolve SwiftSyntax from 602.0.0 up to, but not including, 605.0.0. The repository lockfile keeps 602.0.0 for reproducible builds. The minimum deployment targets are iOS 15, macOS 13, tvOS 15, watchOS 8 and Mac Catalyst 15.
+
+To try the candidate before publication, point SwiftPM at a local checkout:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/AndreKuts/dufap.git", from: "2.1.0")
+    .package(path: "../dufap")
 ]
 ```
 
-## Thread Safety
-
-Dufap keeps `ViewModelProtocol` nonisolated, so actions can be triggered from any thread. `AnyViewModel` makes sure state mutations are delivered on the main thread.
-
-Sync actions are immediate UI/state transitions when they are triggered from the main thread:
+After the release tag is published, replace the local dependency with the exact prerelease:
 
 ```swift
+.package(url: "https://github.com/AndreKuts/dufap.git", exact: "4.0.0-rc.1")
+```
+
+Add `.product(name: "Dufap", package: "dufap")` to your target.
+
+## Development
+
+Run `swift test` at the repository root to check Dufap, examples and Fieldnotes together. The demo app entry point stays in its own package. Use `swift run --package-path Demo Fieldnotes` to launch it. The [benchmark notes](Benchmarks/README.md) distinguish the cost of compiling the library from running both test suites.
+
+CI tests SwiftSyntax 602.0.0, 603.0.2 and 604.0.0 in Debug on Xcode 26.0.1, plus 604.0.0 in Release on the runner's default Xcode. It explicitly requests SwiftPM's prebuilt macro libraries with `--enable-experimental-prebuilts`. This is already the [SwiftPM 6.2 default](https://github.com/swiftlang/swift-package-manager/blob/swift-6.2-RELEASE/Sources/CoreCommands/Options.swift#L184-L188). SwiftPM can still compile SwiftSyntax from source when no matching prebuilt is available. No extra settings are required in client apps.
+
+See [Contributing to Dufap](CONTRIBUTING.md) for the shared style guide, documentation conventions and verification commands.
+
+## Thread safety
+
+Both `ViewModelProtocol` and `AnyViewModel` are isolated to `@MainActor`. When migrating from 2.x, annotate each view model class and access its state on the main actor. The wrapper reads the original state and forwards `objectWillChange`. For a Combine stream of values, subscribe to the concrete model's `statePublisher`.
+
+| Action | From the main actor                    | From another async context                                  |
+| ------ | -------------------------------------- | ----------------------------------------------------------- |
+| Sync   | Updates state before `trigger` returns | Use `await` to enter the main actor and complete the update |
+| Async  | Schedules a main-actor task            | Use `await` to schedule the handler on the main actor       |
+
+```swift
+// A sync action updates state before the button or binding callback returns.
 viewModel.trigger(action: .queryChanged("dufap"))
+
+// From another actor, await dispatch, not the search result.
+await viewModel.trigger(action: .search)
+
+// A synchronous background callback cannot await the main actor.
+Task { @MainActor in viewModel.trigger(action: .clear) }
 ```
 
-| Action | Caller thread | Behavior                                                              |
-| ------ | ------------- | --------------------------------------------------------------------- |
-| Sync   | Main          | Executes inline and updates state before `trigger(action:)` returns   |
-| Sync   | Background    | Schedules state mutation on the main thread                           |
-| Async  | Any           | Schedules async handler on the MainActor                              |
+Keep typing, toggles and navigation synchronous. Move expensive work into a service that runs off the main actor. An async function can still perform blocking work before it suspends.
 
-For UI events such as typing, toggles, and counters, prefer sync actions triggered from the main thread. They execute inline without async scheduling.
+### Apps with default `MainActor` isolation
 
-If a sync action is triggered from a background thread, `AnyViewModel` schedules it on the main thread asynchronously. This keeps the any-thread convenience without using `DispatchQueue.main.sync`, so there is no cross-thread deadlock risk. Code that needs an immediate state update should call sync actions from the main thread.
+With **Default Actor Isolation = MainActor**, declare plain state, action and route types as `nonisolated`, as in the [examples](Examples/README.md). Apply the same rule to stateless plugins and their helpers. Keep view models and UI state mutations on `@MainActor`.
 
-Async actions can also be triggered from any thread. `AnyViewModel` schedules them on the MainActor, so ViewModels can update state directly without repeating `await MainActor.run`.
+### Cancellation
 
-Keep heavy work inside async services. Awaiting a network call, database call, or detached service operation does not block the MainActor; the ViewModel remains focused on state transitions:
+The concrete model's bag tracks pending actions. Rebuilding a view with the same model does not cancel them. An active async method can retain its model until it returns. For screen-scoped work, let SwiftUI own the lifetime:
 
 ```swift
-func triggerAsync(action: ContentAction.AsyncAction) async {
-    state.isLoading = true
-
-    let result = await service.call()
-
-    state.textInput = result
-    state.isLoading = false
-}
+.task { await viewModel.send(.refresh) }
+.refreshable { await viewModel.send(.refresh) }
 ```
 
-Use sync actions for quick state transitions. Use async actions for network calls, database work, file IO, waits, and expensive computation.
+`send` waits for its own handler and forwards caller cancellation to that task. A previously cancelled caller does not dispatch. Use `trigger(action:)` for immediate sync input and fire-and-forget work. To cancel that work explicitly use `bag.cancel(id:)` or `bag.cancelAll()` on the model. Cancellation is cooperative. Check cancellation after suspension, including error paths, and clear loading state only for the current request.
 
-## Privacy Logging
+An async action replaces pending work with the same `cancelID`. The default key uses `actionName`: the case name for `@Action` and the type name for a manual conformance. A custom `actionName` also changes the default key. To load products in parallel use a custom `cancelID` such as `"product_\(id)"` per product. Never use a secret as an identifier.
 
-Actions that contain sensitive values should conform to `LoggableAction` and return a masked description. `LoggerActionPlugin` uses `logDescription` when it is available and falls back to `String(describing:)` otherwise.
+## Privacy logging
 
-```swift
-extension AuthAction: LoggableAction {
-    var logDescription: String {
-        switch self {
-        case .inputEmail(let email):
-            return "inputEmail(\(PrivacyMask.email(email)))"
-        case .inputPassword(let password):
-            return "inputPassword(\(PrivacyMask.password(password)))"
-        }
-    }
-}
-```
+The logger and tracer default to the case name for `@Action`, or the type name for manually implemented actions. The default never formats the payload. Use `LoggableAction` only to opt into a custom sanitized description. `PrivacyMask.email(_:)` preserves the domain and first local character. `PrivacyMask.password(_:)` always returns six bullets. Use `PrivacyMask.hidden(_:)` for a fixed mask or omit the field. Plugins still receive the original action. Only register trusted plugins and forward allowlisted fields. See [the login example](Examples/LoginExample/LoginExample.swift).
 
-For high-frequency UI actions, keep logger overhead low by disabling one side of the lifecycle:
+## Migration from 3.0
 
-```swift
-ActionPluginRegistry.register(
-    LoggerActionPlugin(
-        logsWillTrigger: false,
-        asyncOutput: true
-    )
-)
-```
+Dufap 4 changes the public API. Xcode 16 is no longer supported.
 
-## Lifecycle and Tracing
+- Move any `triggerMode` declared in an extension into the `@Action` enum. For conditional cases, see the [macro guide](Sources/Dufap/Documentation.docc/Macros.md).
+- Do not assign a new `bag` to a view model. Call `bag.cancelAll()` to cancel pending work. The generated property is now a constant.
+- Use composition instead of subclassing `CancellableBag`. Custom `DufapCancellable` resources must be `Sendable`. Use concrete `Hashable & Sendable` keys instead of `AnyHashable`.
+- Store Combine subscriptions, KVO observations and notification tokens via `store(in:as:)` on the main actor. Background cancellation removes the entry immediately and schedules observer cleanup on the main actor. Task cancellation is still requested inline.
+- Replace `DufapPlugin` and the four individual callbacks with `ActionPlugin.receive(_:)`. Plugins must be `Sendable`; isolate mutable UI plugins to `@MainActor`.
+- Set the macOS deployment target to 13.0 or later for targets that depend on Dufap. In a Swift package, use `.macOS(.v13)` in `platforms`.
+- Replace `CancellationStore` and `CancellableTask.run` with `Task { ... }.store(in: bag, as: key)` and synchronous `CancellableBag` cancellation. `CancellableTask` is internal.
+- `ScreenVisibility` is now an [optional source file](Extras/ScreenVisibility.swift). Remove references to `Never.cancelID`.
+- Register plugins through `ActionPluginRegistry.register`. Dispatch helpers are internal. Use `LoggerActionPlugin().actionDescription(for:)` instead of `ActionLogDescription.describe`.
+- `actionName` is a payload-free label. Check for existing properties of that name, as it also provides the default cancellation key. Explicit `cancelID` implementations take precedence.
+- Replace assumptions about wrapper deallocation with `send` or explicit cancellation. Existing synchronous `trigger(action:)` calls are unchanged.
 
-Action plugins receive lifecycle events for `willTrigger`, `didTrigger`, `didCancel`, and `didFail`. `LoggerActionPlugin` uses the same privacy-safe descriptions as tracing.
+## Lifecycle and tracing
+
+Register plugins once at startup. Registering the same object twice has no effect. For value types, the first registration of each type wins until `removeAll()`. Use separate class instances for independent observers. Dufap takes a snapshot for each action. With no plugins there is no event formatting or timing. Registered plugins run inline, so keep callbacks short.
 
 ```swift
-let tracer = ActionTracer()
-ActionPluginRegistry.register(tracer)
-
-viewModel.trigger(action: .search)
-
-let timeline = tracer.traces
-```
-
-Use tracing in debug builds or tests when you need to inspect action flow without changing ViewModels.
-
-### Plugin examples
-
-Plugins are a good fit when you want cross-cutting behavior without polluting ViewModels.
-
-Privacy-safe auth logging:
-
-```swift
-@Action
-enum AuthAction {
-    case inputEmail(String)
-    case inputPassword(String)
-    case login
-}
-
-extension AuthAction: LoggableAction {
-    var logDescription: String {
-        switch self {
-        case .inputEmail(let email):
-            return "inputEmail(\(PrivacyMask.email(email)))"
-        case .inputPassword(let password):
-            return "inputPassword(\(PrivacyMask.password(password)))"
-        case .login:
-            return "login"
-        }
-    }
-}
-
-ActionPluginRegistry.register(
-    LoggerActionPlugin(
-        logsWillTrigger: false,
-        asyncOutput: true
-    )
-)
-```
-
-Analytics plugin that only tracks completed business actions:
-
-```swift
-final class AnalyticsActionPlugin: ActionPlugin {
-
-    func willTrigger(action: any ActionProtocol) { }
-
-    func didTrigger(action: any ActionProtocol) {
-        switch action {
-        case is CheckoutAction:
-            Analytics.track("checkout_completed")
-        case is SearchAction:
-            Analytics.track("search_completed")
-        default:
-            break
-        }
-    }
-}
-
-ActionPluginRegistry.register(AnalyticsActionPlugin())
-```
-
-Debug timeline plugin for local inspection:
-
-```swift
+#if DEBUG
 let tracer = ActionTracer(limit: 100)
 ActionPluginRegistry.register(tracer)
+ActionPluginRegistry.register(LoggerActionPlugin(logsWillTrigger: false))
+#endif
+```
 
-viewModel.trigger(action: .search)
+For example, replace a `didCancel(action:)` callback with a phase check:
 
-for trace in tracer.traces {
-    print(trace.phase, trace.actionDescription, trace.duration ?? 0)
+```swift
+@MainActor
+final class CancellationCounter: ActionPlugin {
+    private(set) var count = 0
+
+    func receive(_ event: ActionLifecycleEvent) {
+        if event.phase == .didCancel { count += 1 }
+    }
 }
 ```
 
-For most apps, a good default stack is:
-- `LoggerActionPlugin` in debug builds.
-- `ActionTracer` in debug builds or tests.
-- One small analytics plugin for product events.
+See the [action lifecycle](Sources/Dufap/Documentation.docc/Runtime.md#action-lifecycle) for the difference between handler completion, cancellation and routing failure.
 
 ## Examples
 
-### Login form with privacy-safe logging
+### Login form with masked logging
 
-This example shows the smallest useful loop: SwiftUI sends actions, the ViewModel mutates state, and the logger can observe actions without exposing raw credentials.
+The [login example](Examples/LoginExample/LoginExample.swift) handles typing synchronously and submits asynchronously. Its `LoggableAction` implementation opts into partial masking. The [plugin example](Examples/PluginExamples/PluginExamples.swift) registers a submit observer and enables logging and tracing in debug builds.
+
+Include both files in the app target. Register the plugins once at startup and keep the view model alive across redraws:
 
 ```swift
 import Dufap
 import SwiftUI
 
-struct LoginState: StateProtocol {
-    var email = ""
-    var password = ""
-    var isSubmitEnabled = false
-}
-
-@Action
-enum LoginAction {
-    case emailChanged(String)
-    case passwordChanged(String)
-    case submitTapped
-}
-
-extension LoginAction: LoggableAction {
-    var logDescription: String {
-        switch self {
-        case .emailChanged(let email):
-            return "emailChanged(\(PrivacyMask.email(email)))"
-        case .passwordChanged(let password):
-            return "passwordChanged(\(PrivacyMask.password(password)))"
-        case .submitTapped:
-            return "submitTapped"
-        }
-    }
-}
-
-@ViewModel(action: LoginAction.self)
-final class LoginViewModel {
-
-    var state: LoginState
-
-    init(state: LoginState = LoginState()) {
-        self.state = state
-    }
-
-    func trigger(action: LoginAction.SyncAction) {
-        switch action {
-        case .emailChanged(let email):
-            state.email = email
-        case .passwordChanged(let password):
-            state.password = password
-        case .submitTapped:
-            break
-        }
-
-        state.isSubmitEnabled = state.email.contains("@") && state.password.count >= 8
-    }
-}
-
-@ViewWith(state: LoginState.self, action: LoginAction.self)
-struct LoginView: View {
-
-    @ObservedObject
-    var viewModel: AnyViewModel<LoginState, LoginAction>
-
-    init(_ viewModel: AnyViewModel<LoginState, LoginAction>) {
-        self.viewModel = viewModel
-    }
-
-    var body: some View {
-        VStack(spacing: 16) {
-            TextField(
-                "Email",
-                text: viewModel.binding(\.email, onChange: LoginAction.emailChanged)
-            )
-            .textContentType(.emailAddress)
-
-            SecureField(
-                "Password",
-                text: viewModel.binding(\.password, onChange: LoginAction.passwordChanged)
-            )
-            .textContentType(.password)
-
-            Button("Sign In") {
-                viewModel.trigger(action: .submitTapped)
-            }
-            .disabled(!viewModel.isSubmitEnabled)
-        }
-        .padding()
-    }
-}
-```
-
-Register the logger once during app startup:
-
-```swift
 @main
 struct ExampleApp: App {
+    @StateObject
+    private var model = AnyViewModel(LoginExampleViewModel())
 
     init() {
-        ActionPluginRegistry.register(LoggerActionPlugin())
+        configurePlugins()
     }
 
     var body: some Scene {
         WindowGroup {
-            LoginView(AnyViewModel(LoginViewModel()))
+            LoginExampleView(model)
         }
     }
 }
@@ -416,13 +251,13 @@ struct ExampleApp: App {
 
 ### Search screen with async work and cancellation
 
-This example separates immediate main-thread state changes from asynchronous work. `queryChanged` is sync, `search` is async, and repeated `.search` actions share the same generated `cancelID`, so the previous search task is cancelled by `AnyViewModel`.
+This example separates inline updates on the main actor from async work. `queryChanged` is sync, `search` is async, and repeated `.search` actions share the same generated `cancelID`, so the previous search task is cancelled by `AnyViewModel`.
 
 ```swift
 import Dufap
 import SwiftUI
 
-struct SearchState: StateProtocol {
+nonisolated struct SearchState: StateProtocol {
     var query = ""
     var results: [String] = []
     var isLoading = false
@@ -430,7 +265,7 @@ struct SearchState: StateProtocol {
 }
 
 @Action
-enum SearchAction {
+nonisolated enum SearchAction {
     case queryChanged(String)
     case clear
     case search
@@ -445,7 +280,7 @@ enum SearchAction {
     }
 }
 
-struct SearchService {
+nonisolated struct SearchService {
     func search(_ query: String) async throws -> [String] {
         try await Task.sleep(nanoseconds: 500_000_000)
         return [
@@ -456,11 +291,12 @@ struct SearchService {
     }
 }
 
+@MainActor
 @ViewModel(action: SearchAction.self)
 final class SearchViewModel {
-
     var state: SearchState
     private let service: SearchService
+    private var generation = 0
 
     init(state: SearchState = SearchState(), service: SearchService = SearchService()) {
         self.state = state
@@ -468,10 +304,11 @@ final class SearchViewModel {
     }
 
     func trigger(action: SearchAction.SyncAction) {
+        generation += 1
+        bag.cancel(id: SearchAction.search.cancelID)
         switch action {
         case .queryChanged(let query):
-            state.query = query
-            state.message = query.isEmpty ? "Type a query" : "Ready"
+            state = SearchState(query: query, message: query.isEmpty ? "Type a query" : "Ready")
         case .clear:
             state = SearchState()
         }
@@ -482,13 +319,17 @@ final class SearchViewModel {
         case .search:
             let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            state.isLoading = true
-            state.message = "Searching"
-
             guard !query.isEmpty else {
-                state.isLoading = false
                 state.message = "Type a query"
                 return
+            }
+
+            generation += 1
+            let request = generation
+            state.isLoading = true
+            state.message = "Searching"
+            defer {
+                if generation == request { state.isLoading = false }
             }
 
             do {
@@ -497,13 +338,11 @@ final class SearchViewModel {
                 guard !Task.isCancelled else { return }
 
                 state.results = results
-                state.isLoading = false
                 state.message = results.isEmpty ? "No results" : "\(results.count) results"
             } catch {
                 guard !Task.isCancelled else { return }
 
                 state.results = []
-                state.isLoading = false
                 state.message = "Search failed"
             }
         }
@@ -512,7 +351,6 @@ final class SearchViewModel {
 
 @ViewWith(state: SearchState.self, action: SearchAction.self)
 struct SearchView: View {
-
     @ObservedObject
     var viewModel: AnyViewModel<SearchState, SearchAction>
 
@@ -535,7 +373,6 @@ struct SearchView: View {
                 Button("Search") {
                     viewModel.trigger(action: .search)
                 }
-                .disabled(viewModel.isLoading)
             }
 
             if viewModel.isLoading {
@@ -552,3 +389,8 @@ struct SearchView: View {
     }
 }
 ```
+
+## Acknowledgements
+
+- [SwiftUI Architectures](https://github.com/quickbirdeng/SwiftUI-Architectures) and [ViewState MVVM](https://quickbirdstudios.com/blog/swiftui-architecture-redux-mvvm/)
+- [The Composable Architecture](https://github.com/pointfreeco/swift-composable-architecture) and [Point-Free](https://www.pointfree.co/collections/composable-architecture)

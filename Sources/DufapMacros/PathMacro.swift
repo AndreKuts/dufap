@@ -17,10 +17,8 @@
 import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
-import SwiftDiagnostics
 
-public struct PathMacro: ExtensionMacro {
-
+public enum PathMacro: ExtensionMacro {
     private enum IdentityMode {
         case `case`
         case value
@@ -34,41 +32,39 @@ public struct PathMacro: ExtensionMacro {
         conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
-
         guard let enumDecl = declaration.as(EnumDeclSyntax.self) else {
-            context.diagnose(Diagnostic(
-                node: Syntax(node),
-                message: SimpleDiagnostic(message: "`@Pathable` can only be applied to enums.")
-            ))
+            context.reportError("`@Pathable` can only be applied to enums.", at: node)
             return []
         }
 
-        let modifiers = enumDecl.modifiers
-        let accessModifier = modifiers.first(where: { ["public", "internal", "fileprivate", "private"].contains($0.name.text) })?.name.text
-        let access = accessModifier.map { $0 == "private" ? "fileprivate " : "\($0) " } ?? ""
-        let enumName = enumDecl.name.text
+        let access = declaration.witnessAccess
+        let enumName = type.trimmedDescription
 
         switch identityMode(from: node) {
         case .case:
+            if let block = enumDecl.memberBlock.members.conditionalCases {
+                context.reportError("Move `#if` outside the `@Pathable` enum or use `.value`.", at: block)
+                return []
+            }
             return [caseIdentityExtension(enumDecl: enumDecl, enumName: enumName, access: access)]
         case .value:
             return [valueIdentityExtension(enumName: enumName, access: access)]
         case .invalid:
-            context.diagnose(Diagnostic(
-                node: Syntax(node),
-                message: SimpleDiagnostic(message: "`@Pathable` supports `.case` and `.value` identity modes.")
-            ))
+            context.reportError("`@Pathable` supports `.case` and `.value` identity modes.", at: node)
             return []
         }
     }
 
     private static func identityMode(from node: AttributeSyntax) -> IdentityMode {
         guard let arguments = node.arguments?.as(LabeledExprListSyntax.self),
-              let firstArgument = arguments.first else {
+            let firstArgument = arguments.first
+        else {
             return .case
         }
 
-        guard let memberName = firstArgument.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text else {
+        guard arguments.count == 1, firstArgument.label == nil,
+            let memberName = firstArgument.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+        else {
             return .invalid
         }
 
@@ -87,7 +83,6 @@ public struct PathMacro: ExtensionMacro {
         enumName: String,
         access: String
     ) -> ExtensionDeclSyntax {
-
         let cases = enumDecl.memberBlock.members
             .compactMap { $0.decl.as(EnumCaseDeclSyntax.self)?.elements }
             .flatMap { $0 }
@@ -123,7 +118,6 @@ public struct PathMacro: ExtensionMacro {
         enumName: String,
         access: String
     ) -> ExtensionDeclSyntax {
-
         let extensionCode: DeclSyntax = """
             extension \(raw: enumName): Hashable, Equatable, Identifiable {
 

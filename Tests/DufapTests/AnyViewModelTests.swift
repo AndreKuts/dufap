@@ -14,88 +14,146 @@
 //  limitations under the License.
 //
 
-import XCTest
 import Combine
 import Dufap
+import XCTest
 
 @MainActor
-class AnyViewModelTests: XCTestCase {
+final class AnyViewModelTests: XCTestCase {
+    private let state = MockState(value: 10, text: "Ten")
 
-    let state = MockState(value: 10, text: "Ten")
+    func testIdentifiableUsesCurrentStateIDOnMainActor() {
+        @MainActor
+        func identity<Model: Identifiable>(_ model: Model) -> Model.ID {
+            model.id
+        }
 
-    func test_ViewModelStateAccess() {
+        let model = MockViewModel(state: state)
+        let wrapper = AnyViewModel(model)
+        XCTAssertEqual(identity(wrapper), state.id)
 
+        let newID = UUID()
+        model.state.id = newID
+        XCTAssertEqual(identity(wrapper), newID)
+    }
+
+    func testObservableObjectConformanceIsNotActorIsolated() {
+        nonisolated func observe<Model: ObservableObject>(
+            _ model: Model, onChange: @escaping () -> Void
+        ) -> AnyCancellable {
+            model.objectWillChange.sink { _ in onChange() }
+        }
+
+        let wrapper = AnyViewModel(MockViewModel(state: state))
+        var notifications = 0
+        let subscription = observe(wrapper) { notifications += 1 }
+        defer { subscription.cancel() }
+        wrapper.trigger(action: .increment)
+        XCTAssertEqual(notifications, 1)
+        XCTAssertEqual(wrapper.value, state.value + 1)
+    }
+
+    func testEachWrapperForwardsChangesIndependentlyOfBagLifetime() {
+        let model = MockViewModel(state: state)
+        let first = AnyViewModel(model)
+        var second: AnyViewModel<MockState, MockAction>? = AnyViewModel(model)
+        let released = { [weak second] in second == nil }
+        var firstChanges = 0
+        var secondChanges = 0
+        let subscriptions = [
+            first.objectWillChange.sink { firstChanges += 1 },
+            second!.objectWillChange.sink { secondChanges += 1 },
+        ]
+        defer { subscriptions.forEach { $0.cancel() } }
+
+        first.trigger(action: .increment)
+        XCTAssertEqual(firstChanges, 1)
+        XCTAssertEqual(secondChanges, 1)
+
+        second = nil
+        XCTAssertTrue(released())
+
+        first.trigger(action: .increment)
+        XCTAssertEqual(firstChanges, 2)
+        XCTAssertEqual(secondChanges, 1)
+
+        model.bag.cancelAll()
+        first.trigger(action: .increment)
+        XCTAssertEqual(firstChanges, 3)
+        XCTAssertEqual(secondChanges, 1)
+    }
+
+    func testBindingAvoidsDuplicateActionsAndUpdatesInline() {
+        let model = MockViewModel(state: state)
+        let wrapper = AnyViewModel(model)
+        let binding = wrapper.binding(\.value, onChange: MockAction.sync)
+
+        binding.wrappedValue = 42
+        binding.wrappedValue = 42
+
+        XCTAssertEqual(binding.wrappedValue, 42)
+        XCTAssertEqual(model.syncMutationCount, 1)
+    }
+
+    func testConcurrentCallersProduceOneMainThreadChangePerIncrement() async {
+        let wrapper = AnyViewModel(MockViewModel(state: state))
+        var changes = 0
+        let subscription = wrapper.objectWillChange.sink {
+            XCTAssertTrue(Thread.isMainThread)
+            changes += 1
+        }
+        defer { subscription.cancel() }
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<200 {
+                group.addTask { await wrapper.trigger(action: .increment) }
+            }
+        }
+        XCTAssertEqual(wrapper.value, state.value + 200)
+        XCTAssertEqual(changes, 200)
+    }
+
+    func testDynamicMembersExposeCurrentState() {
+        let wrapper = AnyViewModel(MockViewModel(state: state))
+
+        XCTAssertEqual(wrapper.value, state.value)
+        XCTAssertEqual(wrapper.text, state.text)
+        XCTAssertEqual(wrapper.id, state.id)
+    }
+
+    func testSyncActionOnMainUpdatesStateImmediately() {
         let viewModel = AnyViewModel(MockViewModel(state: state))
+        var values: [Int] = []
 
-        XCTAssertEqual(viewModel.value, state.value, "Expected value to match state.value, but got \(viewModel.value) instead of \(state.value)")
-        XCTAssertEqual(viewModel.text, state.text, "Expected text to match state.text, but got '\(viewModel.text)' instead of '\(state.text)'")
-        XCTAssertEqual(viewModel.id, state.id, "Expected id to match state.id, but got \(viewModel.id) instead of \(state.id)")
+        for value in 1...100 {
+            viewModel.trigger(action: .sync(value))
+            values.append(viewModel.value)
+        }
+        XCTAssertEqual(values, Array(1...100))
     }
 
-    func test_AsyncActionUpdatesState() {
+    func testWrapperReadsDirectChangesToModelState() {
+        let model = MockViewModel(state: state)
+        let wrapper = AnyViewModel(model)
 
-        let exp = self.expectation(description: "Async Action triggered")
-        let vm = MockViewModel(state: state, asyncExpect: exp)
-        let viewModel = AnyViewModel(vm)
-        let newValue = "New Async Value"
+        model.state.value = 77
 
-        viewModel.trigger(action: .async(newValue))
-
-        waitForExpectations(timeout: 2)
-
-        XCTAssertEqual(viewModel.text, newValue, "Expected text to update after async action, but got '\(viewModel.text)' instead")
+        XCTAssertEqual(wrapper.value, 77)
     }
 
-    func test_SyncActionOnMainUpdatesStateImmediately() {
+    func testAsyncActionFromBackgroundPublishesOnMain() async {
+        let tester = ViewModelTester(MockViewModel(state: state))
+        var changes = 0
+        let subscription = tester.erasedViewModel.objectWillChange.sink {
+            XCTAssertTrue(Thread.isMainThread)
+            changes += 1
+        }
+        defer { subscription.cancel() }
 
-        let exp = self.expectation(description: "Sync Action triggered")
-        let viewModel = AnyViewModel(MockViewModel(state: state, syncExpect: exp))
-
-        viewModel.trigger(action: .sync(1))
-
-        XCTAssertEqual(viewModel.value, 1)
-        waitForExpectations(timeout: 2)
-
-        XCTAssertEqual(viewModel.value, 1)
-    }
-
-    // The former "…FromBackground…" tests exercised runtime cross-thread dispatch
-    // safety. Under @MainActor isolation that safety is a compile-time guarantee —
-    // `trigger` / `state` are main-actor-isolated, so calling them off the main
-    // actor is a compiler error (Swift 6). They are replaced by these
-    // direct-contract tests.
-
-    func test_syncAction_mutatesStateSynchronouslyOnMain() {
-        let vm = MockViewModel(state: state)
-        let viewModel = AnyViewModel(vm)
-
-        viewModel.trigger(action: .sync(42))
-
-        // No async hop under @MainActor — the mutation is visible immediately.
-        XCTAssertEqual(viewModel.value, 42)
-        XCTAssertTrue(vm.lastSyncMutationWasMainThread)
-    }
-
-    func test_wrappedStateChange_syncsToErasedViewModel() {
-        let vm = MockViewModel(state: state)
-        let viewModel = AnyViewModel(vm)
-
-        vm.state.value = 77
-
-        XCTAssertEqual(viewModel.value, 77)
-    }
-
-    func test_AsyncActionWithSameCancelIDCancelsPreviousTask() {
-
-        let exp = self.expectation(description: "Latest async action triggered")
-        let vm = MockViewModel(state: state, asyncExpect: exp)
-        let viewModel = AnyViewModel(vm)
-
-        viewModel.trigger(action: .asyncDelayed("old", 500_000_000))
-        viewModel.trigger(action: .asyncDelayed("new", 10_000_000))
-
-        waitForExpectations(timeout: 2)
-
-        XCTAssertEqual(viewModel.text, "new")
+        await Task.detached {
+            _ = await tester.send(.async("updated"))
+        }.value
+        XCTAssertEqual(tester.state.text, "updated")
+        XCTAssertEqual(changes, 1)
     }
 }

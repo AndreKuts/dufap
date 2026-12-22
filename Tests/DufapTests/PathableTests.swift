@@ -14,12 +14,11 @@
 //  limitations under the License.
 //
 
-import XCTest
 import Dufap
+import XCTest
 
 final class PathableTests: XCTestCase {
-
-    func test_CaseIdentityIgnoresAssociatedValuesAndAllowsNonHashablePayloads() {
+    func testCaseIdentityIgnoresAssociatedValuesAndAllowsNonHashablePayloads() {
         let first = CaseRoute.details(NonHashablePayload(value: "1"))
         let second = CaseRoute.details(NonHashablePayload(value: "2"))
 
@@ -27,7 +26,7 @@ final class PathableTests: XCTestCase {
         XCTAssertEqual(first.id, second.id)
     }
 
-    func test_ValueIdentityUsesAssociatedValues() {
+    func testValueIdentityUsesAssociatedValues() {
         let first = ValueRoute.details(id: "1")
         let second = ValueRoute.details(id: "2")
 

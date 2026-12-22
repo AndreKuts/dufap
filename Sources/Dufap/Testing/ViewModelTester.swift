@@ -16,9 +16,9 @@
 
 import Foundation
 
+/// Exercises a concrete view model through the same dispatch path as a SwiftUI view.
 @MainActor
 public final class ViewModelTester<V: ViewModelProtocol> {
-
     public let viewModel: V
     public let erasedViewModel: AnyViewModel<V.S, V.A>
 
@@ -27,10 +27,10 @@ public final class ViewModelTester<V: ViewModelProtocol> {
         self.erasedViewModel = AnyViewModel(viewModel)
     }
 
+    /// Waits for the handler and returns the current state, not the results of separate tasks.
     @discardableResult
     public func send(_ action: V.A) async -> V.S {
-        erasedViewModel.trigger(action: action)
-        await Task.yield()
+        await erasedViewModel.send(action)
         return erasedViewModel.state
     }
 

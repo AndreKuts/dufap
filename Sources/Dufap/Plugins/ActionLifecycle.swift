@@ -16,6 +16,7 @@
 
 import Foundation
 
+/// The start or outcome of one action dispatch.
 public enum ActionLifecyclePhase: Equatable {
     case willTrigger
     case didTrigger
@@ -23,11 +24,14 @@ public enum ActionLifecyclePhase: Equatable {
     case didFail
 }
 
+/// An event shared by the plugins registered when dispatch began.
 public struct ActionLifecycleEvent {
     public let phase: ActionLifecyclePhase
+    /// The original action, including any private payload. Do not log it directly.
     public let action: any ActionProtocol
     public let timestamp: Date
     public let actionDescription: String
+    /// Elapsed seconds since dispatch began, or `nil` for the initial event.
     public let duration: TimeInterval?
     public let errorDescription: String?
 
@@ -48,13 +52,55 @@ public struct ActionLifecycleEvent {
     }
 }
 
-public enum ActionLogDescription {
-
-    public static func describe(_ action: any ActionProtocol) -> String {
+enum ActionLogDescription {
+    static func describe(_ action: any ActionProtocol) -> String {
         if let action = action as? any LoggableAction {
             return action.logDescription
         }
 
-        return String(describing: action)
+        return action.actionName
+    }
+}
+
+/// Each dispatch has its own plugin snapshot and start time, even for the same `cancelID`.
+@MainActor
+struct ActionLifecycle {
+    private let plugins: [ActionPlugin]
+    private let start: ActionLifecycleEvent
+    private let startTime: UInt64
+
+    init?(_ action: any ActionProtocol) {
+        plugins = ActionPluginRegistry.all()
+        guard !plugins.isEmpty else { return nil }
+        startTime = DispatchTime.now().uptimeNanoseconds
+        start = ActionLifecycleEvent(phase: .willTrigger, action: action)
+        ActionPluginRegistry.send(start, to: plugins)
+    }
+
+    func finish(_ phase: ActionLifecyclePhase, error: String? = nil) {
+        let event = ActionLifecycleEvent(
+            phase: phase,
+            action: start.action,
+            actionDescription: start.actionDescription,
+            duration: TimeInterval(DispatchTime.now().uptimeNanoseconds - startTime) / 1_000_000_000,
+            errorDescription: error
+        )
+        ActionPluginRegistry.send(event, to: plugins)
+    }
+}
+
+/// A replacement can report cancellation before the old handler returns.
+@MainActor
+final class ActionRun {
+    private var lifecycle: ActionLifecycle?
+
+    init(lifecycle: ActionLifecycle?) {
+        self.lifecycle = lifecycle
+    }
+
+    func finish(_ phase: ActionLifecyclePhase) {
+        let pending = lifecycle
+        lifecycle = nil
+        pending?.finish(phase)
     }
 }

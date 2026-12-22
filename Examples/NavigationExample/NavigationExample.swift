@@ -2,22 +2,23 @@ import Dufap
 import SwiftUI
 
 @Pathable(.value)
-enum NavigationRoute {
+nonisolated enum NavigationRoute {
     case home
     case details(id: String)
 }
 
-struct NavigationExampleState: StateProtocol {
+nonisolated struct NavigationExampleState: StateProtocol {
     var path: [NavigationRoute] = []
 }
 
 @Action
-enum NavigationExampleAction {
+nonisolated enum NavigationExampleAction {
     case pathChanged([NavigationRoute])
     case openDetails(String)
     case pop
 }
 
+@MainActor
 @ViewModel(action: NavigationExampleAction.self)
 final class NavigationExampleViewModel {
     var state = NavigationExampleState()
@@ -34,9 +35,11 @@ final class NavigationExampleViewModel {
     }
 }
 
+@available(iOS 16, macOS 13, tvOS 16, watchOS 9, macCatalyst 16, *)
 @ViewWith(state: NavigationExampleState.self, action: NavigationExampleAction.self)
 struct NavigationExampleView: View {
-    @ObservedObject var viewModel: AnyViewModel<NavigationExampleState, NavigationExampleAction>
+    @ObservedObject
+    var viewModel: AnyViewModel<NavigationExampleState, NavigationExampleAction>
 
     init(_ viewModel: AnyViewModel<NavigationExampleState, NavigationExampleAction>) {
         self.viewModel = viewModel
