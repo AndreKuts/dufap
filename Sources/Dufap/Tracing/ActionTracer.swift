@@ -16,6 +16,7 @@
 
 import Foundation
 
+/// A recorded event that keeps the description without retaining the original action.
 public struct ActionTrace: Equatable {
     public let phase: ActionLifecyclePhase
     public let actionType: String
@@ -41,84 +42,50 @@ public struct ActionTrace: Equatable {
     }
 }
 
-public final class ActionTracer: ActionPlugin {
-
+/// Keeps a bounded history of lifecycle events in memory.
+/// The lock protects both the buffer and its cursor, including reads from other threads.
+public final class ActionTracer: ActionPlugin, @unchecked Sendable {
     private let lock = NSLock()
     private let limit: Int
-    private var tracesStorage: [ActionTrace] = []
-    private var startTimes: [String: Date] = [:]
+    private var buffer: [ActionTrace] = []
+    private var oldest = 0
 
+    /// Retains at least one event, even when `limit` is zero or negative.
     public init(limit: Int = 200) {
         self.limit = max(1, limit)
     }
 
+    /// Returns a snapshot in recording order, oldest first.
     public var traces: [ActionTrace] {
-        lock.lock()
-        let traces = tracesStorage
-        lock.unlock()
-        return traces
+        lock.withLock {
+            guard oldest != 0 else { return buffer }
+            return Array(buffer[oldest...] + buffer[..<oldest])
+        }
     }
 
     public func removeAll() {
-        lock.lock()
-        tracesStorage.removeAll()
-        startTimes.removeAll()
-        lock.unlock()
-    }
-
-    public func willTrigger(action: any ActionProtocol) {
-        append(phase: .willTrigger, action: action)
-    }
-
-    public func didTrigger(action: any ActionProtocol) {
-        append(phase: .didTrigger, action: action)
-    }
-
-    public func didCancel(action: any ActionProtocol) {
-        append(phase: .didCancel, action: action)
-    }
-
-    public func didFail(action: any ActionProtocol, errorDescription: String?) {
-        append(phase: .didFail, action: action, errorDescription: errorDescription)
-    }
-
-    private func append(
-        phase: ActionLifecyclePhase,
-        action: any ActionProtocol,
-        errorDescription: String? = nil
-    ) {
-        let now = Date()
-        let key = traceKey(for: action)
-        let duration: TimeInterval?
-
-        lock.lock()
-
-        if phase == .willTrigger {
-            startTimes[key] = now
-            duration = nil
-        } else {
-            duration = startTimes[key].map { now.timeIntervalSince($0) }
-            startTimes[key] = nil
+        lock.withLock {
+            buffer.removeAll()
+            oldest = 0
         }
-
-        tracesStorage.append(ActionTrace(
-            phase: phase,
-            actionType: String(describing: type(of: action)),
-            actionDescription: ActionLogDescription.describe(action),
-            timestamp: now,
-            duration: duration,
-            errorDescription: errorDescription
-        ))
-
-        if tracesStorage.count > limit {
-            tracesStorage.removeFirst(tracesStorage.count - limit)
-        }
-
-        lock.unlock()
     }
 
-    private func traceKey(for action: any ActionProtocol) -> String {
-        "\(String(describing: type(of: action)))::\(action.cancelID)"
+    public func receive(_ event: ActionLifecycleEvent) {
+        let trace = ActionTrace(
+            phase: event.phase,
+            actionType: String(describing: type(of: event.action)),
+            actionDescription: event.actionDescription,
+            timestamp: event.timestamp,
+            duration: event.duration,
+            errorDescription: event.errorDescription
+        )
+        lock.withLock {
+            if buffer.count < limit {
+                buffer.append(trace)
+            } else {
+                buffer[oldest] = trace
+                oldest = (oldest + 1) % limit
+            }
+        }
     }
 }
-

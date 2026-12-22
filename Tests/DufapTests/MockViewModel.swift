@@ -14,57 +14,35 @@
 //  limitations under the License.
 //
 
-import Foundation
-import XCTest
+import Combine
 import Dufap
 
 @MainActor
 @ViewModel(action: MockAction.self)
-class MockViewModel {
-
+final class MockViewModel {
     var state: MockState
-
-    var syncExpectation: XCTestExpectation?
-    var asyncExpectation: XCTestExpectation?
-    var lastSyncMutationWasMainThread = false
     var syncMutationCount = 0
+    var started: [String] = []
+    var onStart: ((String) async -> Void)?
 
-    init(state: MockState, syncExpect: XCTestExpectation? = nil, asyncExpect: XCTestExpectation? = nil) {
-        self.syncExpectation = syncExpect
-        self.asyncExpectation = asyncExpect
-        self.state = state
-    }
+    init(state: MockState) { self.state = state }
 
     func trigger(action: MockAction.SA) {
+        syncMutationCount += 1
         switch action {
-        case .sync(let intValue):
-            lastSyncMutationWasMainThread = Thread.isMainThread
-            state.value = intValue
-            syncMutationCount += 1
-            syncExpectation?.fulfill()
-        case .increment:
-            lastSyncMutationWasMainThread = Thread.isMainThread
-            state.value += 1
-            syncMutationCount += 1
-            syncExpectation?.fulfill()
+        case .sync(let value): state.value = value
+        case .increment: state.value += 1
         }
     }
 
-    @MainActor
     func triggerAsync(action: MockAction.AA) async {
+        let value: String
         switch action {
-        case .async(let stringValue):
-            try? await Task.sleep(nanoseconds: 100_000_000)
-
-            state.text = stringValue
-            asyncExpectation?.fulfill()
-        case .asyncDelayed(let stringValue, let delay):
-            try? await Task.sleep(nanoseconds: delay)
-
-            guard !Task.isCancelled else { return }
-
-            state.text = stringValue
-            asyncExpectation?.fulfill()
+        case .async(let text), .refresh(let text): value = text
         }
+        started.append(value)
+        await onStart?(value)
+        guard !Task.isCancelled else { return }
+        state.text = value
     }
 }

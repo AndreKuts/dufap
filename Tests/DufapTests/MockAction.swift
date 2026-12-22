@@ -14,22 +14,20 @@
 //  limitations under the License.
 //
 
-import Foundation
 import Dufap
 
 @Action
 enum MockAction {
-
     case sync(Int)
     case increment
     case async(String)
-    case asyncDelayed(String, UInt64)
+    case refresh(String)
 
     var triggerMode: TriggerMode {
         switch self {
         case .sync, .increment:
             return .sync
-        case .async, .asyncDelayed:
+        case .async, .refresh:
             return .async
         }
     }

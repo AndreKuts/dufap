@@ -1,9 +1,11 @@
-# DUFAP Examples
+# Dufap examples
 
-These examples are small SwiftUI flows that can be copied into an app target using the `Dufap` package.
+Each example uses the public `Dufap` API. Add the relevant Swift files to an app target that imports `Dufap`. The root `swift test` command builds the examples without shipping them in the library product.
 
-- `CounterExample`: sync actions and immediate UI state.
-- `LoginExample`: text input, validation, and privacy-safe logging.
-- `AsyncLoadingExample`: async action, service call, and cancellation.
-- `NavigationExample`: `@Pathable(.value)` routes with associated values.
-- `PluginExamples`: logger, analytics, and tracer plugin patterns.
+- [Counter](CounterExample/CounterExample.swift): update state inline with sync actions.
+- [Login](LoginExample/LoginExample.swift): validate input, submit asynchronously and customize log descriptions with a partial email mask and a fixed password mask.
+- [Async loading](AsyncLoadingExample/AsyncLoadingExample.swift): cancel a pending refresh when a new request starts.
+- [Navigation](NavigationExample/NavigationExample.swift): distinguish routes by their associated values with `@Pathable(.value)`. The view requires `NavigationStack` (iOS 16, macOS 13 or equivalent).
+- [Plugins](PluginExamples/PluginExamples.swift): record submit taps without recording keystrokes in analytics. Include the login example and call `configurePlugins()` once at startup. Debug builds also log and trace actions.
+
+The examples declare their data types and stateless plugins as `nonisolated` so they also work in app targets with [default MainActor isolation](../README.md#apps-with-default-mainactor-isolation).

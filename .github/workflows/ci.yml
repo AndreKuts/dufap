@@ -7,16 +7,64 @@ on:
       - main
       - master
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
-    runs-on: macos-latest
+    name: ${{ matrix.configuration }} / ${{ matrix.xcode }} / SwiftSyntax ${{ matrix.syntax }}
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        syntax: ['602.0.0', '603.0.2', '604.0.0']
+        configuration: [debug]
+        xcode: [Xcode_26.0.1]
+        include:
+          - syntax: '604.0.0'
+            configuration: release
+            xcode: Xcode
+    env:
+      DEVELOPER_DIR: /Applications/${{ matrix.xcode }}.app/Contents/Developer
+      CONFIGURATION: ${{ matrix.configuration }}
+      SYNTAX: ${{ matrix.syntax }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Build
-        run: swift build
+      - name: Swift toolchain
+        id: toolchain
+        run: |
+          versions=$(printf '%s\n' "$(xcodebuild -version)" "$(swift --version)")
+          echo "$versions"
+          echo "hash=$(echo "$versions" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Test
-        run: swift test
+      - name: Check Swift style
+        if: matrix.syntax == '602.0.0'
+        run: xcrun swift-format lint --strict --recursive Package.swift Sources Tests Examples Extras Benchmarks/Package.swift Benchmarks/Sources Demo/Package.swift Demo/Sources Demo/Tests
 
+      - name: Verify demo entry point
+        if: matrix.configuration == 'release'
+        run: swift build --package-path Demo --disable-automatic-resolution
+
+      - name: Cache SwiftPM dependencies and build products
+        uses: actions/cache@v5
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.hash }}-${{ env.CONFIGURATION }}-${{ matrix.syntax }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+
+      - name: Resolve and verify SwiftSyntax
+        run: |
+          if [[ -f .build/ci.resolved ]]; then
+            cp .build/ci.resolved Package.resolved
+          else
+            swift package --enable-experimental-prebuilts resolve
+            swift package --enable-experimental-prebuilts resolve swift-syntax --version "$SYNTAX"
+            cp Package.resolved .build/ci.resolved
+          fi
+          jq -e --arg v "$SYNTAX" 'any(.pins[]; .identity == "swift-syntax" and .state.version == $v)' Package.resolved
+
+      - name: Test Dufap and Fieldnotes
+        run: swift test -c "$CONFIGURATION" --enable-experimental-prebuilts --disable-automatic-resolution

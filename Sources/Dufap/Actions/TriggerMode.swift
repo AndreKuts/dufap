@@ -14,15 +14,12 @@
 //  limitations under the License.
 //
 
-
-
-/// Represents how an action should be triggered — synchronously or asynchronously.
+/// Determines whether an action runs inline or in a task.
 @frozen
 public enum TriggerMode {
-
-    /// Action is triggered synchronously on the main thread.
+    /// The handler runs inline on the main actor.
     case sync
 
-    /// Action is triggered asynchronously, using `Task { ... }`.
+    /// The handler runs in a task on the main actor.
     case async
 }

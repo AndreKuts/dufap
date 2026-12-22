@@ -18,192 +18,85 @@ import Combine
 import Foundation
 import SwiftUI
 
-/**
- A type-erased, observable view model that wraps any concrete `ViewModelProtocol`
- and exposes its interface through a unified `ObservableObject` API.
-
- This view model is generic over:
-
- - `S`: The state type conforming to ``StateProtocol``.
- - `A`: The action type conforming to ``ActionProtocol``.
-
- Features:
- - Dynamic member lookup support for state access.
- - Transparent forwarding of `objectWillChange` publisher.
- - Deduplicated state synchronization using Combine.
- - Trigger forwarding for both sync and async actions.
- */
+/// An observable wrapper that reads state directly from the concrete view model.
 @dynamicMemberLookup
 @MainActor
 public class AnyViewModel<S: StateProtocol, A: ActionProtocol>: ObservableObject {
+    private let stateProvider: () -> S
+    private let wrappedTrigger: (A.SA) -> Void
+    private let wrappedTriggerAsync: @MainActor (A.AA) async -> Bool
+    private let bagProvider: () -> CancellableBag
+    private var observation: AnyCancellable?
 
-    private let stateProvider: @MainActor @Sendable () -> S
-    private let wrappedTrigger: @MainActor @Sendable (A.SA) -> Void
-    private let wrappedTriggerAsync: @MainActor @Sendable (A.AA) async -> Void
-    private let bag: CancellableBag
-    private var runningAsyncActions: [String: (token: UUID, action: A)] = [:]
-
-    /// The current state, read straight from the wrapped ViewModel — no copy.
     public var state: S { stateProvider() }
 
-    /// Initializes the type-erased view model by wrapping a concrete ``ViewModelProtocol`` instance.
-    ///
-    /// - Parameter viewModel: The concrete view model to wrap. Must match the expected `S` and `A` types.
+    /// Retains the view model and forwards its `objectWillChange` notifications.
     public init<V: ViewModelProtocol>(_ viewModel: V) where V.S == S, V.A == A {
-        self.stateProvider = { viewModel.state }
-        self.wrappedTrigger = viewModel.trigger
-        self.wrappedTriggerAsync = viewModel.triggerAsync
-        self.bag = viewModel.bag
+        stateProvider = { viewModel.state }
+        wrappedTrigger = viewModel.trigger
+        wrappedTriggerAsync = { [weak viewModel] action in
+            guard let viewModel else { return false }
+            await viewModel.triggerAsync(action: action)
+            return true
+        }
+        bagProvider = { viewModel.bag }
 
-        // `state` is computed from the wrapped ViewModel, so there's nothing to
-        // copy or keep in sync — just forward its change notifications.
-        viewModel.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: bag, as: "forward_will_change")
+        // Resolve Combine's synthesized publisher once, outside the update path.
+        observation = viewModel.objectWillChange.sink { [objectWillChange] _ in
+            objectWillChange.send()
+        }
     }
 
-    deinit {
-        bag.cancelAll()
-    }
-
-    /**
-     Triggers the given action on the underlying ViewModel.
-
-     This method first notifies the ``ActionPluginRegistry`` that an action is about to be triggered.
-     It attempts to convert the provided action into a synchronous or asynchronous variant.
-     Depending on the result, it invokes the appropriate trigger method and notifies the registry after completion.
-
-     - Parameters:
-     - action: The action to trigger.
-
-     - Note:
-     - If the action cannot be resolved to a known sync or async type, an assertion failure is raised.
-     */
+    /// Runs sync handlers inline and schedules async handlers on the main actor.
+    /// An async action replaces pending work with the same `cancelID` in this view model.
     public func trigger(action: A) {
+        _ = dispatch(action)
+    }
 
-        let plugins = ActionPluginRegistry.allIfNotEmpty()
-        sendLifecycle(.willTrigger, action: action, to: plugins)
-
-        if let syncAction = A.SA(from: action) {
-            triggerSyncAction(syncAction, originalAction: action, plugins: plugins)
-        } else if let asyncAction = A.AA(from: action) {
-            triggerAsyncAction(asyncAction, originalAction: action, plugins: plugins)
-        } else {
-            handleUnhandledAction(action, plugins: plugins)
+    /// Waits for this handler and forwards caller cancellation only to this run.
+    /// A caller already cancelled at entry does not dispatch the action.
+    public func send(_ action: A) async {
+        guard !Task.isCancelled, let task = dispatch(action) else { return }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 
-    private func triggerSyncAction(
-        _ syncAction: A.SA,
-        originalAction action: A,
-        plugins: [ActionPlugin]?
-    ) {
-        wrappedTrigger(syncAction)
-        sendLifecycle(.didTrigger, action: action, to: plugins)
-    }
-
-    private func triggerAsyncAction(
-        _ asyncAction: A.AA,
-        originalAction action: A,
-        plugins: [ActionPlugin]?
-    ) {
-        let token = UUID()
-        let cancelID = action.cancelID
-
-        sendCancellationForReplacedAction(
-            action,
-            token: token,
-            cancelID: cancelID,
-            plugins: plugins
-        )
-
-        Task {
-            await wrappedTriggerAsync(asyncAction)
-
-            guard removeRunningAction(cancelID: cancelID, token: token) else {
-                return
-            }
-
-            if Task.isCancelled {
-                sendLifecycle(.didCancel, action: action, to: plugins)
-            } else {
-                sendLifecycle(.didTrigger, action: action, to: plugins)
-            }
+    private func dispatch(_ action: A) -> Task<Void, Never>? {
+        let lifecycle = ActionLifecycle(action)
+        if let sync = A.SA(from: action) {
+            wrappedTrigger(sync)
+            lifecycle?.finish(.didTrigger)
+            return nil
         }
-        .store(in: bag, as: cancelID)
-    }
-
-    private func sendCancellationForReplacedAction(
-        _ action: A,
-        token: UUID,
-        cancelID: String,
-        plugins: [ActionPlugin]?
-    ) {
-        let previousAction = replaceRunningAction(action, token: token, cancelID: cancelID)
-        let didCancelStoredTask = bag.cancel(id: cancelID) != nil
-
-        if let cancelledAction = previousAction ?? (didCancelStoredTask ? action : nil) {
-            sendLifecycle(.didCancel, action: cancelledAction, to: plugins)
+        guard let asyncAction = A.AA(from: action) else {
+            lifecycle?.finish(.didFail, error: "Unhandled action type")
+            assertionFailure("Unhandled action type: \(A.self)")
+            return nil
         }
+
+        let bag = bagProvider()
+        let id = action.cancelID
+        let run = ActionRun(lifecycle: lifecycle)
+        // A SwiftUI rebuild may replace the wrapper while the same model is still in use.
+        let task = Task { [wrappedTriggerAsync, weak bag] in
+            let handled = Task.isCancelled ? false : await wrappedTriggerAsync(asyncAction)
+            let current = bag?.removeAction(id: id, matching: run) == true
+            run.finish(handled && current && !Task.isCancelled ? .didTrigger : .didCancel)
+        }
+        let previous = bag.replace(id: id, with: CancellableTask(task, run: run))
+        (previous as? CancellableTask)?.run?.finish(.didCancel)
+        return task
     }
 
-    private func handleUnhandledAction(_ action: A, plugins: [ActionPlugin]?) {
-        sendLifecycle(
-            .didFail,
-            action: action,
-            to: plugins,
-            errorDescription: "Unhandled action type"
-        )
-        assertionFailure("Unhandled action type: \(action)")
-    }
-
-    func replaceRunningAction(_ action: A, token: UUID, cancelID: String) -> A? {
-        let previousAction = runningAsyncActions[cancelID]?.action
-        runningAsyncActions[cancelID] = (token, action)
-        return previousAction
-    }
-
-    func removeRunningAction(cancelID: String, token: UUID) -> Bool {
-        guard runningAsyncActions[cancelID]?.token == token else { return false }
-        runningAsyncActions[cancelID] = nil
-        return true
-    }
-
-    private func sendLifecycle(
-        _ phase: ActionLifecyclePhase,
-        action: A,
-        to plugins: [ActionPlugin]?,
-        errorDescription: String? = nil
-    ) {
-        ActionPluginRegistry.send(
-            ActionLifecycleEvent(
-                phase: phase,
-                action: action,
-                errorDescription: errorDescription
-            ),
-            to: plugins
-        )
-    }
-
-    /**
-     Provides dynamic member lookup, allowing access to properties of the `state` using dot notation.
-
-     - Parameter keyPath: The keyPath to the property in the `State`.
-     - Returns: The value of the property specified by the keyPath.
-     */
+    /// Reads a property from the current state.
     public subscript<Value>(dynamicMember keyPath: KeyPath<S, Value>) -> Value {
         state[keyPath: keyPath]
     }
 
-    /**
-     Creates a read-only SwiftUI Binding to a value in the current state.
-
-     This is primarily useful for views that display state values but do not allow user edits.
-     The setter does nothing, preserving one-way data flow from the view model to the view.
-
-     - Parameter keyPath: A writable key path to a value within the state.
-     - Returns: A SwiftUI Binding with a functional getter and a no-op setter.
-     */
+    /// Returns a binding that reads the current value and ignores writes.
     public func binding<Value>(_ keyPath: WritableKeyPath<S, Value>) -> Binding<Value> {
         Binding(
             get: { self.state[keyPath: keyPath] },
@@ -211,23 +104,7 @@ public class AnyViewModel<S: StateProtocol, A: ActionProtocol>: ObservableObject
         )
     }
 
-    /**
-     Creates a two-way SwiftUI `Binding` to a value in the current state,
-     and triggers an action whenever the value is updated via the UI.
-
-     This allows editable SwiftUI views (e.g., `TextField`, `SecureField`, `Toggle`)
-     to remain declarative while maintaining unidirectional data flow
-     through action dispatching.
-
-     The `Value` type must conform to `Equatable` to prevent duplicate actions
-     when the UI sets the same value multiple times (common in `TextField`/`SecureField`).
-
-     - Parameters:
-     - keyPath: A writable key path to a value within the state.
-     - onChange: A closure that produces an action to trigger when the value changes.
-     - Returns: A SwiftUI `Binding` that reads from state and triggers actions
-     on user updates, while avoiding duplicate actions for unchanged values.
-     */
+    /// Returns a binding that sends an action only when the new value differs from state.
     public func binding<Value: Equatable>(
         _ keyPath: WritableKeyPath<S, Value>,
         onChange: @escaping (Value) -> A
@@ -235,7 +112,6 @@ public class AnyViewModel<S: StateProtocol, A: ActionProtocol>: ObservableObject
         Binding(
             get: { self.state[keyPath: keyPath] },
             set: { newValue in
-                // Only trigger action if the new value differs from current state
                 if self.state[keyPath: keyPath] != newValue {
                     self.trigger(action: onChange(newValue))
                 }
@@ -243,7 +119,6 @@ public class AnyViewModel<S: StateProtocol, A: ActionProtocol>: ObservableObject
         )
     }
 }
-
 
 extension AnyViewModel: @MainActor Identifiable where S: Identifiable {
     public var id: S.ID { state.id }

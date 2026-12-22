@@ -14,20 +14,24 @@
 //  limitations under the License.
 //
 
-import XCTest
 import Dufap
+import XCTest
 
+@MainActor
 final class PrivacyLoggingTests: XCTestCase {
-
-    func test_PrivacyMaskMasksPasswordsEmailsAndHiddenValues() {
+    func testPasswordMaskDoesNotRevealLength() {
         XCTAssertEqual(PrivacyMask.password("abc"), "••••••")
-        XCTAssertEqual(PrivacyMask.password("supersecret"), String(repeating: "•", count: 11))
+        XCTAssertEqual(PrivacyMask.password("supersecret"), PrivacyMask.password(""))
+        XCTAssertEqual(PrivacyMask.password("supersecret"), PrivacyMask.password("abc"))
+    }
+
+    func testPartialEmailAndFixedHiddenMasks() {
         XCTAssertEqual(PrivacyMask.email("andrew@example.com"), "a****@example.com")
         XCTAssertEqual(PrivacyMask.email("invalid"), "•••")
         XCTAssertEqual(PrivacyMask.hidden("token"), "••••")
     }
 
-    func test_LoggerUsesLoggableActionDescription() {
+    func testLoggerUsesLoggableActionDescription() {
         let action = SensitiveAction(email: "andrew@example.com", password: "secret")
         let description = LoggerActionPlugin().actionDescription(for: action)
 
@@ -36,29 +40,35 @@ final class PrivacyLoggingTests: XCTestCase {
         XCTAssertFalse(description.contains("secret"))
     }
 
-    func test_LoggerFallsBackToStringDescribing() {
+    func testFallbackOmitsCustomDescriptionAndAssociatedValues() {
         let action = FallbackAction(value: 7)
         let description = LoggerActionPlugin().actionDescription(for: action)
 
-        XCTAssertEqual(description, "fallback(7)")
+        XCTAssertEqual(description, "FallbackAction")
+
+        let tracer = ActionTracer()
+        let sensitive = MockAction.async("private-token")
+        tracer.receive(.init(phase: .willTrigger, action: sensitive))
+        XCTAssertEqual(tracer.traces.first?.actionDescription, "async")
+        XCTAssertEqual(LoggerActionPlugin().actionDescription(for: sensitive), "async")
+        XCTAssertEqual(sensitive.cancelID, "cancel_async")
     }
 
-    func test_LoggerCanDisableLifecycleSide() {
+    func testDisablingStartAndCompletionLogsPreservesActionDescription() {
         let plugin = LoggerActionPlugin(
             logsWillTrigger: false,
             logsDidTrigger: false,
             asyncOutput: false
         )
 
-        plugin.willTrigger(action: FallbackAction(value: 1))
-        plugin.didTrigger(action: FallbackAction(value: 1))
+        plugin.receive(.init(phase: .willTrigger, action: FallbackAction(value: 1)))
+        plugin.receive(.init(phase: .didTrigger, action: FallbackAction(value: 1)))
 
-        XCTAssertEqual(plugin.actionDescription(for: FallbackAction(value: 1)), "fallback(1)")
+        XCTAssertEqual(plugin.actionDescription(for: FallbackAction(value: 1)), "FallbackAction")
     }
 }
 
 private struct SensitiveAction: ActionProtocol, LoggableAction {
-
     typealias SA = Never
     typealias AA = Never
 
@@ -72,7 +82,6 @@ private struct SensitiveAction: ActionProtocol, LoggableAction {
 }
 
 private struct FallbackAction: ActionProtocol, CustomStringConvertible {
-
     typealias SA = Never
     typealias AA = Never
 

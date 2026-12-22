@@ -14,14 +14,11 @@
 //  limitations under the License.
 //
 
-/// A visibility state for showing or hiding a view, optionally with a view model.
+/// Controls whether a screen is visible without requiring `T` to conform to `Hashable`.
 ///
-/// Useful for controlling animated transitions or conditional presentation in SwiftUI.
-///
-/// - T: The associated view model or state.
+/// Identity, equality and hashing depend only on the case, not the associated value.
 @frozen
 public enum ScreenVisibility<T>: Hashable, Equatable, Identifiable {
-
     public static func == (lhs: ScreenVisibility<T>, rhs: ScreenVisibility<T>) -> Bool {
         lhs.id == rhs.id
     }
@@ -39,9 +36,9 @@ public enum ScreenVisibility<T>: Hashable, Equatable, Identifiable {
         }
     }
 
-    /// Indicates that the screen should be shown, with the type.
+    /// Shows the screen with the supplied view model or state.
     case show(T)
 
-    /// Hide the view
+    /// Hides the screen.
     case hide
 }

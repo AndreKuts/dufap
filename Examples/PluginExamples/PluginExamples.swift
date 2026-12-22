@@ -1,53 +1,30 @@
 import Dufap
 import Foundation
 
-enum Analytics {
+nonisolated enum Analytics {
     static func track(_ name: String) {
         print("track:", name)
     }
 }
 
-@Action
-enum AuthPluginAction {
-    case inputEmail(String)
-    case inputPassword(String)
-    case login
-}
-
-extension AuthPluginAction: LoggableAction {
-    var logDescription: String {
-        switch self {
-        case .inputEmail(let email):
-            return "inputEmail(\(PrivacyMask.email(email)))"
-        case .inputPassword(let password):
-            return "inputPassword(\(PrivacyMask.password(password)))"
-        case .login:
-            return "login"
-        }
+nonisolated struct AnalyticsActionPlugin: ActionPlugin {
+    func receive(_ event: ActionLifecycleEvent) {
+        guard event.phase == .willTrigger, let login = event.action as? LoginExampleAction,
+            case .submitTapped = login
+        else { return }
+        Analytics.track("login_submitted")
     }
 }
 
-final class AnalyticsActionPlugin: ActionPlugin {
-    func willTrigger(action: any ActionProtocol) { }
-
-    func didTrigger(action: any ActionProtocol) {
-        switch action {
-        case is AuthPluginAction:
-            Analytics.track("auth_action_completed")
-        default:
-            break
-        }
-    }
-}
-
-func configurePlugins() {
-    ActionPluginRegistry.register(
-        LoggerActionPlugin(
-            logsWillTrigger: false,
-            asyncOutput: true
-        )
-    )
-
+@discardableResult
+func configurePlugins() -> ActionTracer? {
     ActionPluginRegistry.register(AnalyticsActionPlugin())
-    ActionPluginRegistry.register(ActionTracer(limit: 100))
+    #if DEBUG
+        let tracer = ActionTracer(limit: 100)
+        ActionPluginRegistry.register(LoggerActionPlugin(logsWillTrigger: false))
+        ActionPluginRegistry.register(tracer)
+        return tracer
+    #else
+        return nil
+    #endif
 }

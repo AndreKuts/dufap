@@ -17,169 +17,137 @@
 import Combine
 import Foundation
 
-/// A deterministic cancellation store for async tasks.
-public actor CancellationStore {
-
-    private var tasks: [String: Task<Void, Never>] = [:]
-
-    public init() {}
-
-    public func add(_ task: Task<Void, Never>, id: String) {
-        tasks[id]?.cancel()
-        tasks[id] = task
-    }
-
-    public func cancel(id: String) {
-        tasks[id]?.cancel()
-        tasks[id] = nil
-    }
-
-    public func cancelAll() {
-        tasks.values.forEach { $0.cancel() }
-        tasks.removeAll()
-    }
-}
-
-/// A resource that can be torn down and stored in a ``CancellableBag``.
-/// Conforming types (`AnyCancellable`, `NSKeyValueObservation`, ``CancellableTask``,
-/// notification tokens) replace the old `Any` + type-switch storage with a
-/// compiler-checked contract.
-public protocol DufapCancellable {
+/// A resource whose cancellation can safely be requested from any thread.
+public protocol DufapCancellable: Sendable {
     func dufapCancel()
 }
 
-/// A thread-safe cancellation container that stores ``DufapCancellable`` resources by ID.
-/// `@unchecked Sendable`: all storage access is serialized by the internal serial queue.
-open class CancellableBag: @unchecked Sendable {
-
-    private var bag: [AnyHashable: any DufapCancellable] = [:]
-    private let queue = DispatchQueue(label: "com.dufap.cancellable_bag.queue")
+/// Stores resources by key and cancels them on replacement or deallocation.
+///
+/// The lock guards all access to the dictionary. Only sendable keys and values enter it.
+/// Cancellation callbacks run outside the lock and may reenter the bag.
+/// Observation tokens are removed immediately, but off-main cancellation schedules
+/// their cleanup on the main actor.
+public final class CancellableBag: @unchecked Sendable {
+    private var items: [AnyHashable: any DufapCancellable] = [:]
+    private let lock = NSLock()
 
     public init() {}
 
-    /**
-     Cancels and removes a cancellable item associated with the given ID, if it exists.
+    deinit { cancelAll() }
 
-     - Parameter id: The identifier of the cancellable item.
-     - Returns: The removed item, or `nil` if not found.
-     */
+    /// Removes the resource, requests cancellation and returns it, or returns `nil` if absent.
     @discardableResult
-    public func cancel(id: AnyHashable) -> (any DufapCancellable)? {
-        let value = queue.sync { bag.removeValue(forKey: id) }
-        value?.dufapCancel()
-        return value
+    public func cancel(id: some Hashable & Sendable) -> (any DufapCancellable)? {
+        replace(id: id, with: nil)
     }
 
-    /// Cancels and removes all stored cancellable items.
+    /// Cancels the current entries without waiting for tasks to finish.
+    /// Entries added by cancellation callbacks stay in the bag.
     public func cancelAll() {
-        let values = queue.sync { () -> [any DufapCancellable] in
-            let all = Array(bag.values)
-            bag.removeAll()
-            return all
+        let previous = lock.withLock {
+            let previous = items
+            items = [:]
+            return previous
         }
-        values.forEach { $0.dufapCancel() }
+        for item in previous.values { item.dufapCancel() }
     }
 
-    /**
-     Adds a cancellable item to the bag, replacing (and cancelling) any existing item with the same ID.
+    /// Replaces the entry and cancels the old resource before returning. Pass `nil` to remove it.
+    public func add(id: some Hashable & Sendable, _ item: (any DufapCancellable)?) {
+        _ = replace(id: id, with: item)
+    }
 
-     - Parameters:
-        - id: Unique identifier for the cancellable item.
-        - item: The cancellable to store, or `nil` to just remove the existing one.
-     */
-    public func add(id: AnyHashable, _ item: (any DufapCancellable)?) {
-        let previous = queue.sync { () -> (any DufapCancellable)? in
-            let prev = bag.removeValue(forKey: id)
-            bag[id] = item
-            return prev
+    func replace(
+        id: some Hashable & Sendable, with item: (any DufapCancellable)?
+    ) -> (any DufapCancellable)? {
+        let previous = lock.withLock {
+            if let item { return items.updateValue(item, forKey: id) }
+            return items.removeValue(forKey: id)
         }
         previous?.dufapCancel()
+        return previous
+    }
+
+    // A cancelled task can resume after its replacement has already started.
+    func removeAction(id: String, matching run: ActionRun) -> Bool {
+        lock.withLock {
+            guard (items[id] as? CancellableTask)?.run === run else { return false }
+            items[id] = nil
+            return true
+        }
     }
 }
 
-/// A wrapper around `Task` to allow manual cancellation and storage in a ``CancellableBag``.
-public final class CancellableTask: DufapCancellable {
+/// Associates a task with its action run so a stale completion cannot remove a replacement.
+final class CancellableTask: DufapCancellable {
+    private let task: Task<Void, Never>
+    let run: ActionRun?
 
-    private var task: Task<Void, Never>?
-    private let lock = NSLock()
-
-    public func dufapCancel() { cancel() }
-
-    /**
-     Creates and starts a cancellable task.
-
-     - Parameter operation: The async operation to run.
-     - Returns: A ``CancellableTask`` instance that can be stored or cancelled.
-     */
-    public static func run(_ operation: @escaping @Sendable () async -> Void) -> CancellableTask {
-        return CancellableTask(Task {
-            await operation()
-        })
-    }
-
-    public init(_ task: Task<Void, Never>) {
+    init(_ task: Task<Void, Never>, run: ActionRun? = nil) {
         self.task = task
+        self.run = run
     }
 
-    /// Cancels the task and removes the reference.
-    public func cancel() {
-        lock.lock()
-        let task = task
-        self.task = nil
-        lock.unlock()
+    func dufapCancel() { task.cancel() }
+}
 
-        task?.cancel()
+// Observation tokens can own UI callbacks. Never transfer them to the cancelling thread.
+@MainActor
+private final class ObservationCancellation: DufapCancellable {
+    private var cleanup: (() -> Void)?
+
+    init(_ cleanup: @escaping () -> Void) {
+        self.cleanup = cleanup
     }
-}
 
+    nonisolated func dufapCancel() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { finish() }
+        } else {
+            Task { @MainActor in finish() }
+        }
+    }
 
-extension AnyCancellable: DufapCancellable {
-    public func dufapCancel() { cancel() }
-}
-
-extension NSKeyValueObservation: DufapCancellable {
-    public func dufapCancel() { invalidate() }
-}
-
-/// Wraps a NotificationCenter observer token so it is removed on cancel. The old
-/// `Any`-based bag silently dropped these (its type-switch had no case for them);
-/// this now actually tears the observer down.
-private struct NotificationObserverCancellable: DufapCancellable {
-    let observer: any NSObjectProtocol
-    func dufapCancel() { NotificationCenter.default.removeObserver(observer) }
+    private func finish() {
+        let pending = cleanup
+        cleanup = nil
+        pending?()
+    }
 }
 
 public extension Task where Success == Void, Failure == Never {
-
-    /// Stores a `Task` in the provided ``CancellableBag`` using the given identifier.
-    func store(in bag: CancellableBag, as id: AnyHashable) {
+    /// Stores this task in the bag and cancels any previous entry for `id`.
+    func store(in bag: CancellableBag, as id: some Hashable & Sendable) {
         bag.add(id: id, CancellableTask(self))
     }
 }
 
-
+@MainActor
 public extension AnyCancellable {
-
-    /// Stores an `AnyCancellable` in the provided ``CancellableBag`` using the given identifier.
-    func store(in bag: CancellableBag, as id: AnyHashable) {
-        bag.add(id: id, self)
+    /// Stores this subscription in the bag and cancels any previous entry for `id`.
+    func store(in bag: CancellableBag, as id: some Hashable & Sendable) {
+        bag.add(id: id, ObservationCancellation { self.cancel() })
     }
 }
 
-
+@MainActor
 public extension NSKeyValueObservation {
-
-    /// Stores an `NSKeyValueObservation` in the provided ``CancellableBag`` using the given identifier.
-    func store(in bag: CancellableBag, as id: AnyHashable) {
-        bag.add(id: id, self)
+    /// Stores this observation in the bag and cancels any previous entry for `id`.
+    func store(in bag: CancellableBag, as id: some Hashable & Sendable) {
+        bag.add(id: id, ObservationCancellation { self.invalidate() })
     }
 }
 
-
+@MainActor
 public extension NSObjectProtocol {
+    /// Stores a notification observer registered with the default notification center.
+    func store(in bag: CancellableBag, as id: some Hashable & Sendable) {
+        store(in: bag, as: id, center: .default)
+    }
 
-    /// Stores an `NSObjectProtocol` (typically a Notification observer) in the ``CancellableBag`` using the given identifier.
-    func store(in bag: CancellableBag, as id: AnyHashable) {
-        bag.add(id: id, NotificationObserverCancellable(observer: self))
+    /// Stores a notification observer for removal from the center that registered it.
+    func store(in bag: CancellableBag, as id: some Hashable & Sendable, center: NotificationCenter) {
+        bag.add(id: id, ObservationCancellation { center.removeObserver(self) })
     }
 }

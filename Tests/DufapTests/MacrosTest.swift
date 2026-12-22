@@ -14,374 +14,379 @@
 //  limitations under the License.
 //
 
-import XCTest
-import SwiftSyntaxMacrosTestSupport
 import DufapMacros
+import SwiftSyntaxMacrosTestSupport
+import XCTest
 
-class MacrosTest: XCTestCase {
-
-    private let myAction: String = """
-    @Action
-    enum MyAction {
-        case start
-        case updateIncr(incr: Int)
-        case viewAll
-    }
-    """
-
-    private let myActionExpansion = """
-    enum MyAction {
-        case start
-        case updateIncr(incr: Int)
-        case viewAll
-
-        var cancelID: String {
-            switch self {
-            case .start:
-                return "cancel_start"
-            case .updateIncr:
-                return "cancel_updateIncr"
-            case .viewAll:
-                return "cancel_viewAll"
-            }
-        }
-
-        enum SyncAction: SyncActionProtocol {
-
-            init?(from original: any ActionProtocol) {
-                guard let original = original as? MyAction else {
-                    return nil
-                }
-                switch original {
-                    case .start:
-                    self = .start
-                case .updateIncr(let incr):
-                    self = .updateIncr(incr: incr)
-                case .viewAll:
-                    self = .viewAll
-
-                }
-            }
-
+final class MacrosTest: XCTestCase {
+    private let myAction = """
+        @Action
+        enum MyAction {
             case start
             case updateIncr(incr: Int)
             case viewAll
         }
+        """
 
-        typealias SA = SyncAction
+    private let myActionExpansion = """
+        enum MyAction {
+            case start
+            case updateIncr(incr: Int)
+            case viewAll
 
-        typealias AA = Never
-    }
+            var triggerMode: TriggerMode {
+                .sync
+            }
 
-    extension MyAction: ActionProtocol {
-    }
-    """
+            var actionName: String {
+                switch self {
+                case .start:
+                    return "start"
+                case .updateIncr:
+                    return "updateIncr"
+                case .viewAll:
+                    return "viewAll"
+                }
+            }
 
-    private let myState: String = "struct MyState: StateProtocol { }"
+            enum SyncAction: SyncActionProtocol {
+                init?(from original: any ActionProtocol) {
+                    guard let original = original as? MyAction else {
+                        return nil
+                    }
+                    switch original {
+                    case .start:
+                        self = .start
+                    case .updateIncr(let value0):
+                        self = .updateIncr(incr: value0)
+                    case .viewAll:
+                        self = .viewAll
+                    }
+                }
 
-    private let myViewModel: String = """
-    @MainActor
-    @ViewModel(action: MyAction.self)
-    class MyViewModel {
+                case start
+                case updateIncr(incr: Int)
+                case viewAll
+            }
 
-        var state: MyState
+            typealias SA = SyncAction
 
-        init(state: MyState = MyState()) {
-            self.state = state
+            typealias AA = Never
         }
 
-        func trigger(action: MyAction.SA) {}
-
-        func triggerAsync(action: MyAction.AA) async {}
-    }
-    """
-
-    private let myViewModelExpansion: String = """
-    @MainActor
-    class MyViewModel {
-        @Published
-
-        var state: MyState
-
-        init(state: MyState = MyState()) {
-            self.state = state
+        extension MyAction: ActionProtocol {
         }
+        """
 
-        func trigger(action: MyAction.SA) {}
+    private let myViewModel = """
+        @MainActor
+        @ViewModel(action: MyAction.self)
+        class MyViewModel {
 
-        func triggerAsync(action: MyAction.AA) async {}
+            var state: MyState
 
-        typealias A = MyAction
+            init(state: MyState = MyState()) {
+                self.state = state
+            }
 
-        var bag: CancellableBag = CancellableBag()
+            func trigger(action: MyAction.SA) {}
 
-        var statePublisher: Published<S>.Publisher { $state }
-    }
-
-    extension MyViewModel: ViewModelProtocol {
-    }
-    """
-
-    private let attributedViewModel: String = """
-    @available(iOS 15, *)
-    @MainActor
-    @ViewModel(action: MyAction.self)
-    class AttributedViewModel {
-
-        var state: MyState
-
-        init(state: MyState = MyState()) {
-            self.state = state
+            func triggerAsync(action: MyAction.AA) async {}
         }
+        """
 
-        func trigger(action: MyAction.SA) {}
+    private let myViewModelExpansion = """
+        @MainActor
+        class MyViewModel {
+            @Published
 
-        func triggerAsync(action: MyAction.AA) async {}
-    }
-    """
+            var state: MyState
 
-    private let attributedViewModelExpansion: String = """
-    @available(iOS 15, *)
-    @MainActor
-    class AttributedViewModel {
-        @Published
+            init(state: MyState = MyState()) {
+                self.state = state
+            }
 
-        var state: MyState
+            func trigger(action: MyAction.SA) {}
 
-        init(state: MyState = MyState()) {
-            self.state = state
-        }
+            func triggerAsync(action: MyAction.AA) async {}
 
-        func trigger(action: MyAction.SA) {}
+            typealias A = MyAction
 
-        func triggerAsync(action: MyAction.AA) async {}
+            let bag = CancellableBag()
 
-        typealias A = MyAction
-
-        var bag: CancellableBag = CancellableBag()
-
-        var statePublisher: Published<S>.Publisher { $state }
-    }
-
-    extension AttributedViewModel: ViewModelProtocol {
-    }
-    """
-
-    private let pathMacro: String =
-    """
-    @Pathable
-    enum MyPath {
-        case firstScreen
-        case secondScreen
-    }
-    """
-
-    private let explicitCasePathMacro: String =
-    """
-    @Pathable(.case)
-    enum MyCasePath {
-        case firstScreen
-        case secondScreen
-    }
-    """
-
-    private let explicitCasePathMacroExpansion: String =
-    """
-    enum MyCasePath {
-        case firstScreen
-        case secondScreen
-    }
-
-    extension MyCasePath: Hashable, Equatable, Identifiable {
-
-        static func == (lhs: MyCasePath, rhs: MyCasePath) -> Bool {
-            lhs.index == rhs.index
-        }
-
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(index)
-        }
-
-        var index: Int {
-            switch self {
-            case .firstScreen:
-                return 0
-            case .secondScreen:
-                return 1
+            var statePublisher: Published<S>.Publisher {
+                $state
             }
         }
 
-        var id: Int {
-            index
+        extension MyViewModel: ViewModelProtocol {
         }
+        """
 
-    }
-    """
+    private let attributedViewModel = """
+        @available(iOS 15, *)
+        @MainActor
+        @ViewModel(action: MyAction.self)
+        class AttributedViewModel {
 
-    private let valuePathMacro: String =
-    """
-    @Pathable(.value)
-    enum MyValuePath {
-        case firstScreen
-        case details(id: String)
-    }
-    """
+            var state: MyState
 
-    private let valuePathMacroExpansion: String =
-    """
-    enum MyValuePath {
-        case firstScreen
-        case details(id: String)
-    }
+            init(state: MyState = MyState()) {
+                self.state = state
+            }
 
-    extension MyValuePath: Hashable, Equatable, Identifiable {
+            func trigger(action: MyAction.SA) {}
 
-        var id: Self {
-            self
+            func triggerAsync(action: MyAction.AA) async {}
         }
+        """
 
-    }
-    """
+    private let attributedViewModelExpansion = """
+        @available(iOS 15, *)
+        @MainActor
+        class AttributedViewModel {
+            @Published
 
-    private let invalidPathMacro: String =
-    """
-    @Pathable(.id)
-    enum MyInvalidPath {
-        case firstScreen
-    }
-    """
+            var state: MyState
 
-    private let invalidPathMacroExpansion: String =
-    """
-    enum MyInvalidPath {
-        case firstScreen
-    }
-    """
+            init(state: MyState = MyState()) {
+                self.state = state
+            }
 
-    private let invalidViewModelMissingAction: String =
-    """
-    @MainActor
-    @ViewModel
-    final class InvalidViewModel {
-        var state: MyState
-    }
-    """
+            func trigger(action: MyAction.SA) {}
 
-    private let invalidViewModelMissingActionExpansion: String =
-    """
-    @MainActor
-    final class InvalidViewModel {
-        var state: MyState
-    }
-    """
+            func triggerAsync(action: MyAction.AA) async {}
 
-    private let invalidViewModelActionWithoutSelf: String =
-    """
-    @MainActor
-    @ViewModel(action: MyAction)
-    final class InvalidViewModel {
-        var state: MyState
-    }
-    """
+            typealias A = MyAction
 
-    private let invalidViewModelActionWithoutSelfExpansion: String =
-    """
-    @MainActor
-    final class InvalidViewModel {
-        var state: MyState
-    }
-    """
+            let bag = CancellableBag()
 
-    private let invalidActionOnClass: String =
-    """
-    @Action
-    final class InvalidAction {
-    }
-    """
-
-    private let invalidActionOnClassExpansion: String =
-    """
-    final class InvalidAction {
-    }
-    """
-
-    private let invalidViewWithMissingArguments: String =
-    """
-    @ViewWith
-    struct InvalidView: View {
-    }
-    """
-
-    private let invalidViewWithMissingArgumentsExpansion: String =
-    """
-    struct InvalidView: View {
-    }
-    """
-
-    private let pathMacroExpansion: String =
-    """
-    enum MyPath {
-        case firstScreen
-        case secondScreen
-    }
-
-    extension MyPath: Hashable, Equatable, Identifiable {
-
-        static func == (lhs: MyPath, rhs: MyPath) -> Bool {
-            lhs.index == rhs.index
-        }
-
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(index)
-        }
-
-        var index: Int {
-            switch self {
-            case .firstScreen:
-                return 0
-            case .secondScreen:
-                return 1
+            var statePublisher: Published<S>.Publisher {
+                $state
             }
         }
 
-        var id: Int {
-            index
+        extension AttributedViewModel: ViewModelProtocol {
+        }
+        """
+
+    private let pathMacro =
+        """
+        @Pathable
+        enum MyPath {
+            case firstScreen
+            case secondScreen
+        }
+        """
+
+    private let explicitCasePathMacro =
+        """
+        @Pathable(.case)
+        enum MyCasePath {
+            case firstScreen
+            case secondScreen
+        }
+        """
+
+    private let explicitCasePathMacroExpansion =
+        """
+        enum MyCasePath {
+            case firstScreen
+            case secondScreen
         }
 
-    }
-    """
+        extension MyCasePath: Hashable, Equatable, Identifiable {
 
-    private let viewMacro: String =
-    """
-    @ViewMacro(state: MyState.self, action: MyActionView.self)
-    struct SomeView: View {
+            static func == (lhs: MyCasePath, rhs: MyCasePath) -> Bool {
+                lhs.index == rhs.index
+            }
 
-        @ObservedObject
-        var viewModel: AnyViewModel<MyState, MyActionView>
+            func hash(into hasher: inout Hasher) {
+                hasher.combine(index)
+            }
 
-        init(_ viewModel: AnyViewModel<MyState, MyActionView>) {
-            self.viewModel = viewModel
+            var index: Int {
+                switch self {
+                case .firstScreen:
+                    return 0
+                case .secondScreen:
+                    return 1
+                }
+            }
+
+            var id: Int {
+                index
+            }
+
         }
-    }
-    """
+        """
 
-    private let viewMacroExpansion: String =
-    """
-    struct SomeView: View {
-
-        @ObservedObject
-        var viewModel: AnyViewModel<MyState, MyActionView>
-
-        init(_ viewModel: AnyViewModel<MyState, MyActionView>) {
-            self.viewModel = viewModel
+    private let valuePathMacro =
+        """
+        @Pathable(.value)
+        enum MyValuePath {
+            case firstScreen
+            case details(id: String)
         }
-    }
+        """
 
-    extension SomeView: ViewProtocol {
-    }
-    """
+    private let valuePathMacroExpansion =
+        """
+        enum MyValuePath {
+            case firstScreen
+            case details(id: String)
+        }
 
-    func test_ActionMacro() {
+        extension MyValuePath: Hashable, Equatable, Identifiable {
+
+            var id: Self {
+                self
+            }
+
+        }
+        """
+
+    private let invalidPathMacro =
+        """
+        @Pathable(.id)
+        enum MyInvalidPath {
+            case firstScreen
+        }
+        """
+
+    private let invalidPathMacroExpansion =
+        """
+        enum MyInvalidPath {
+            case firstScreen
+        }
+        """
+
+    private let invalidViewModelMissingAction =
+        """
+        @MainActor
+        @ViewModel
+        final class InvalidViewModel {
+            var state: MyState
+        }
+        """
+
+    private let invalidViewModelMissingActionExpansion =
+        """
+        @MainActor
+        final class InvalidViewModel {
+            var state: MyState
+        }
+        """
+
+    private let invalidViewModelActionWithoutSelf =
+        """
+        @MainActor
+        @ViewModel(action: MyAction)
+        final class InvalidViewModel {
+            var state: MyState
+        }
+        """
+
+    private let invalidViewModelActionWithoutSelfExpansion =
+        """
+        @MainActor
+        final class InvalidViewModel {
+            var state: MyState
+        }
+        """
+
+    private let invalidActionOnClass =
+        """
+        @Action
+        final class InvalidAction {
+        }
+        """
+
+    private let invalidActionOnClassExpansion =
+        """
+        final class InvalidAction {
+        }
+        """
+
+    private let invalidViewWithMissingArguments =
+        """
+        @ViewWith
+        struct InvalidView: View {
+        }
+        """
+
+    private let invalidViewWithMissingArgumentsExpansion =
+        """
+        struct InvalidView: View {
+        }
+        """
+
+    private let pathMacroExpansion =
+        """
+        enum MyPath {
+            case firstScreen
+            case secondScreen
+        }
+
+        extension MyPath: Hashable, Equatable, Identifiable {
+
+            static func == (lhs: MyPath, rhs: MyPath) -> Bool {
+                lhs.index == rhs.index
+            }
+
+            func hash(into hasher: inout Hasher) {
+                hasher.combine(index)
+            }
+
+            var index: Int {
+                switch self {
+                case .firstScreen:
+                    return 0
+                case .secondScreen:
+                    return 1
+                }
+            }
+
+            var id: Int {
+                index
+            }
+
+        }
+        """
+
+    private let viewMacro =
+        """
+        @ViewWith(state: MyState.self, action: MyActionView.self)
+        struct SomeView: View {
+
+            @ObservedObject
+            var viewModel: AnyViewModel<MyState, MyActionView>
+
+            init(_ viewModel: AnyViewModel<MyState, MyActionView>) {
+                self.viewModel = viewModel
+            }
+        }
+        """
+
+    private let viewMacroExpansion =
+        """
+        struct SomeView: View {
+
+            @ObservedObject
+            var viewModel: AnyViewModel<MyState, MyActionView>
+
+            init(_ viewModel: AnyViewModel<MyState, MyActionView>) {
+                self.viewModel = viewModel
+            }
+        }
+
+        extension SomeView: ViewProtocol {
+            typealias S = MyState
+            typealias A = MyActionView
+        }
+        """
+
+    func testActionGeneratesSyncCasesAndPayloadFreeNames() {
         assertMacroExpansion(
             myAction,
             expandedSource: myActionExpansion,
@@ -389,7 +394,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ViewModelMacro() {
+    func testViewModelPublishesStateAndAddsConformance() {
         assertMacroExpansion(
             myViewModel,
             expandedSource: myViewModelExpansion,
@@ -397,7 +402,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ViewModelMacroReadsItsOwnArgumentsWhenOtherAttributesComeFirst() {
+    func testViewModelMacroReadsItsOwnArgumentsWhenOtherAttributesComeFirst() {
         assertMacroExpansion(
             attributedViewModel,
             expandedSource: attributedViewModelExpansion,
@@ -405,7 +410,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_PathMacro() {
+    func testPathableDefaultsToCaseIdentity() {
         assertMacroExpansion(
             pathMacro,
             expandedSource: pathMacroExpansion,
@@ -413,7 +418,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_PathMacroExplicitCaseIdentity() {
+    func testPathableUsesCaseIndexForExplicitCaseIdentity() {
         assertMacroExpansion(
             explicitCasePathMacro,
             expandedSource: explicitCasePathMacroExpansion,
@@ -421,7 +426,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_PathMacroValueIdentity() {
+    func testPathableUsesSelfForValueIdentity() {
         assertMacroExpansion(
             valuePathMacro,
             expandedSource: valuePathMacroExpansion,
@@ -429,7 +434,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_PathMacroInvalidIdentityModeEmitsDiagnostic() {
+    func testPathMacroInvalidIdentityModeEmitsDiagnostic() {
         assertMacroExpansion(
             invalidPathMacro,
             expandedSource: invalidPathMacroExpansion,
@@ -444,7 +449,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ViewModelMacroMissingActionEmitsDiagnostic() {
+    func testViewModelMacroMissingActionEmitsDiagnostic() {
         assertMacroExpansion(
             invalidViewModelMissingAction,
             expandedSource: invalidViewModelMissingActionExpansion,
@@ -459,13 +464,15 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ViewModelMacroActionWithoutSelfEmitsDiagnostic() {
+    func testViewModelMacroActionWithoutSelfEmitsDiagnostic() {
         assertMacroExpansion(
             invalidViewModelActionWithoutSelf,
             expandedSource: invalidViewModelActionWithoutSelfExpansion,
             diagnostics: [
                 DiagnosticSpec(
-                    message: "`@ViewModel` action argument must use `.self`. Use `@ViewModel(action: MyAction.self)`.",
+                    message:
+                        "`@ViewModel` action argument must use `.self`. "
+                        + "Use `@ViewModel(action: MyAction.self)`.",
                     line: 2,
                     column: 12
                 )
@@ -474,7 +481,7 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ActionMacroOnClassEmitsDiagnostic() {
+    func testActionMacroOnClassEmitsDiagnostic() {
         assertMacroExpansion(
             invalidActionOnClass,
             expandedSource: invalidActionOnClassExpansion,
@@ -489,13 +496,45 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ViewWithMacroMissingArgumentsEmitsDiagnostic() {
+    func testInvalidModeIsDiagnosedInsteadOfDroppingCases() {
+        assertMacroExpansion(
+            """
+            @Action
+            enum Bad {
+                case save
+                var triggerMode: TriggerMode { computeMode() }
+            }
+            """,
+            expandedSource: """
+                enum Bad {
+                    case save
+                    var triggerMode: TriggerMode { computeMode() }
+                }
+
+                extension Bad: ActionProtocol {
+                }
+                """,
+            diagnostics: [
+                DiagnosticSpec(
+                    message:
+                        "Use `.sync`, `.async` or an exhaustive `switch self` in `triggerMode`. "
+                        + "Match each case by name without conditions.",
+                    line: 4, column: 9
+                )
+            ],
+            macros: ["Action": ActionMacro.self]
+        )
+    }
+
+    func testViewWithMacroMissingArgumentsEmitsDiagnostic() {
         assertMacroExpansion(
             invalidViewWithMissingArguments,
             expandedSource: invalidViewWithMissingArgumentsExpansion,
             diagnostics: [
                 DiagnosticSpec(
-                    message: "`@ViewWith` requires state and action types. Use `@ViewWith(state: MyState.self, action: MyAction.self)`.",
+                    message:
+                        "`@ViewWith` requires state and action types. "
+                        + "Use `@ViewWith(state: MyState.self, action: MyAction.self)`.",
                     line: 1,
                     column: 1
                 )
@@ -504,11 +543,52 @@ class MacrosTest: XCTestCase {
         )
     }
 
-    func test_ViewStateActionMacro() {
+    func testConditionalActionCasesHaveAnActionableDiagnostic() {
+        let source = """
+            enum Event {
+                case common
+                #if os(macOS)
+                case window
+                #endif
+            }
+            """
+        assertMacroExpansion(
+            "@Action\n" + source,
+            expandedSource: source,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "Move `#if` outside the `@Action` enum to select its cases.", line: 4, column: 5)
+            ],
+            macros: ["Action": ActionMacro.self]
+        )
+    }
+
+    func testNestedConditionalRoutesHaveAnActionableDiagnostic() {
+        let source = """
+            enum Page {
+                #if DEBUG
+                #if os(macOS)
+                case window
+                #endif
+                #endif
+            }
+            """
+        assertMacroExpansion(
+            "@Pathable\n" + source,
+            expandedSource: source,
+            diagnostics: [
+                DiagnosticSpec(
+                    message: "Move `#if` outside the `@Pathable` enum or use `.value`.", line: 3, column: 5)
+            ],
+            macros: ["Pathable": PathMacro.self]
+        )
+    }
+
+    func testViewWithAddsStateAndActionAliases() {
         assertMacroExpansion(
             viewMacro,
             expandedSource: viewMacroExpansion,
-            macros: ["ViewMacro": ViewStateActionMacro.self]
+            macros: ["ViewWith": ViewStateActionMacro.self]
         )
     }
 }

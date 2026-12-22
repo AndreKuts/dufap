@@ -16,21 +16,21 @@
 
 import Foundation
 
-/**
- `LoggerActionPlugin` is a default implementation of ``ActionPlugin`` that logs action activity to the console.
-
- It can be useful during development and debugging to trace action flow.
- */
+/// Supplies a custom description shared by loggers and tracers.
+///
+/// Return only information that is safe to record. Dufap does not redact the result.
 public protocol LoggableAction {
     var logDescription: String { get }
 }
 
+/// Formats values for custom log descriptions. Partial masks still reveal some information.
 public enum PrivacyMask {
-
+    /// Returns a fixed mask without inspecting the password.
     public static func password(_ value: String) -> String {
-        String(repeating: "•", count: max(6, value.count))
+        "••••••"
     }
 
+    /// Preserves the first character of the local part and the domain when `@` is present.
     public static func email(_ value: String) -> String {
         guard let at = value.firstIndex(of: "@") else { return "•••" }
 
@@ -39,13 +39,17 @@ public enum PrivacyMask {
         return masked + String(value[at...])
     }
 
+    /// Returns a fixed mask independent of the value and its length.
     public static func hidden(_ value: String) -> String {
         "••••"
     }
 }
 
+/// Prints lifecycle events using their shared descriptions.
+///
+/// Output is queued by default. The start and completion switches do not suppress
+/// cancellation or routing failures.
 public struct LoggerActionPlugin: ActionPlugin {
-
     private static let outputQueue = DispatchQueue(label: "com.dufap.logger_action_plugin.output")
 
     private let logsWillTrigger: Bool
@@ -62,27 +66,25 @@ public struct LoggerActionPlugin: ActionPlugin {
         self.asyncOutput = asyncOutput
     }
 
-    public func willTrigger(action: any ActionProtocol) {
-        guard logsWillTrigger else { return }
-
-        log("🔄 Will trigger action \(type(of: action)): \(actionDescription(for: action)) ->")
+    public func receive(_ event: ActionLifecycleEvent) {
+        let label: String
+        switch event.phase {
+        case .willTrigger:
+            guard logsWillTrigger else { return }
+            label = "Will trigger"
+        case .didTrigger:
+            guard logsDidTrigger else { return }
+            label = "Did trigger"
+        case .didCancel:
+            label = "Did cancel"
+        case .didFail:
+            label = "Did fail"
+        }
+        let error = event.errorDescription.map { " error=\($0)" } ?? ""
+        log("\(label) action \(type(of: event.action)): \(event.actionDescription)\(error)")
     }
 
-    public func didTrigger(action: any ActionProtocol) {
-        guard logsDidTrigger else { return }
-
-        log("✅ Did trigger action \(type(of: action)): \(actionDescription(for: action)) <-")
-    }
-
-    public func didCancel(action: any ActionProtocol) {
-        log("⏹️ Did cancel action \(type(of: action)): \(actionDescription(for: action))")
-    }
-
-    public func didFail(action: any ActionProtocol, errorDescription: String?) {
-        let error = errorDescription.map { " error=\($0)" } ?? ""
-        log("❌ Did fail action \(type(of: action)): \(actionDescription(for: action))\(error)")
-    }
-
+    /// Returns the custom log description if provided, otherwise the action name.
     public func actionDescription(for action: any ActionProtocol) -> String {
         ActionLogDescription.describe(action)
     }

@@ -14,70 +14,34 @@
 //  limitations under the License.
 //
 
-
-
-/**
- `ActionProtocol` is a marker protocol used to define actions in the MVVM architecture.
-
- Conforming types represent user inputs or events that can trigger state changes.
- It separates synchronous and asynchronous actions via associated types and provides
- cancellation support via `cancelID`.
- */
+/// An action routed to a sync or async handler.
 public protocol ActionProtocol {
-
-    /// The type representing synchronous actions.
     associatedtype SA: SyncActionProtocol
-
-    /// The type representing asynchronous actions.
     associatedtype AA: AsyncActionProtocol
 
-    /// Describes whether the action is `sync` or `async`.
+    /// Declare this property inside the enum for `@Action` to read it. The default is `.sync`.
     var triggerMode: TriggerMode { get }
 
-    /// A unique identifier used for cancellation of async tasks.
+    /// An async action replaces pending work with this key in the same view model.
+    /// The default key prefixes `actionName` with `cancel_`.
     var cancelID: String { get }
 
+    /// A payload-free label. `@Action` uses the case name; manual conformances use the type name.
+    var actionName: String { get }
 }
 
-
-/**
- Protocol that defines how a synchronous action can be initialized from a base action.
-
- Used internally to convert ``ActionProtocol`` into a more specialized sync form.
- */
+/// Conversion returns `nil` for an action of another type or mode.
 public protocol SyncActionProtocol {
-
-    /**
-     Attempts to initialize a synchronous action from a general action.
-     
-     - Parameter original: The original action conforming to ``ActionProtocol``.
-     - Returns: A sync-specific action or `nil` if the conversion isn't valid.
-     */
     init?(from original: any ActionProtocol)
 }
 
-
-/**
- Protocol that defines how an asynchronous action can be initialized from a base action.
-
- Used internally to convert ``ActionProtocol`` into a more specialized async form.
- */
+/// Conversion returns `nil` for an action of another type or mode.
 public protocol AsyncActionProtocol {
-
-    /**
-     Attempts to initialize an asynchronous action from a general action.
-
-     - Parameter original: The original action conforming to ``ActionProtocol``.
-     - Returns: An async-specific action or `nil` if the conversion isn't valid.
-     */
     init?(from original: any ActionProtocol)
 }
 
-
-/**
- Provides a default implementation of ``triggerMode`` for actions,
- assuming synchronous behaviour unless otherwise specified.
- */
 public extension ActionProtocol {
     var triggerMode: TriggerMode { .sync }
+    var actionName: String { String(describing: Self.self) }
+    var cancelID: String { "cancel_" + actionName }
 }

@@ -15,9 +15,62 @@
 //
 
 import SwiftDiagnostics
+import SwiftSyntax
+import SwiftSyntaxMacros
 
-struct SimpleDiagnostic: DiagnosticMessage {
+private struct SimpleDiagnostic: DiagnosticMessage {
     let message: String
+
     var severity: DiagnosticSeverity { .error }
     var diagnosticID: MessageID { MessageID(domain: "Dufap", id: message) }
+}
+
+extension MacroExpansionContext {
+    func reportError(_ message: String, at node: some SyntaxProtocol) {
+        diagnose(Diagnostic(node: node, message: SimpleDiagnostic(message: message)))
+    }
+}
+
+extension MemberBlockItemListSyntax {
+    /// A macro sees every branch, not the compiler's active configuration.
+    var conditionalCases: IfConfigDeclSyntax? {
+        for member in self {
+            guard let block = member.decl.as(IfConfigDeclSyntax.self) else { continue }
+            for clause in block.clauses {
+                guard case .decls(let members) = clause.elements else { continue }
+                if members.contains(where: { $0.decl.is(EnumCaseDeclSyntax.self) })
+                    || members.conditionalCases != nil
+                {
+                    return block
+                }
+            }
+        }
+        return nil
+    }
+}
+
+extension DeclGroupSyntax {
+    var declaredAliases: [String] {
+        memberBlock.members.compactMap { $0.decl.as(TypeAliasDeclSyntax.self)?.name.text }
+    }
+
+    var witnessAccess: String {
+        for modifier in modifiers {
+            switch modifier.name.text {
+            case "public", "open": return "public "
+            case "package": return "package "
+            default: continue
+            }
+        }
+        return ""
+    }
+}
+
+extension LabeledExprSyntax {
+    var metatypeName: String? {
+        guard let member = expression.as(MemberAccessExprSyntax.self),
+            member.declName.baseName.text == "self"
+        else { return nil }
+        return member.base?.trimmedDescription
+    }
 }

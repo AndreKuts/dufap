@@ -14,96 +14,127 @@
 //  limitations under the License.
 //
 
-import XCTest
+import Combine
 import Dufap
+import XCTest
 
 final class CancellationTests: XCTestCase {
-
-    func test_CancellableBagSameIDCancelsPreviousTask() async {
+    func testCancellationCanReenterTheBagWithoutRemovingNewEntries() {
         let bag = CancellableBag()
-        let first = CancellationProbe()
+        let replacement = CancellationProbe()
+        let callback = CancellationCallback { [weak bag] in
+            bag?.add(id: "load", replacement)
+        }
+        bag.add(id: "load", callback)
 
-        makeSleepingTask(probe: first).store(in: bag, as: "load")
-        Task<Void, Never> { }.store(in: bag, as: "load")
-
-        await assertCancelled(first)
         bag.cancelAll()
+
+        XCTAssertEqual(replacement.count, 0)
+        bag.cancelAll()
+        XCTAssertEqual(replacement.count, 1)
     }
 
-    func test_CancellableBagCancelAllCancelsAndRemovesTasksSynchronously() async {
+    func testConcurrentReplacementsCancelEachEntryExactlyOnce() {
         let bag = CancellableBag()
         let probe = CancellationProbe()
 
-        makeSleepingTask(probe: probe).store(in: bag, as: "load")
+        DispatchQueue.concurrentPerform(iterations: 200) { _ in
+            bag.add(id: "load", probe)
+        }
+
+        XCTAssertEqual(probe.count, 199)
+        bag.cancelAll()
+        XCTAssertEqual(probe.count, 200)
+    }
+
+    @MainActor
+    func testBackgroundCancellationCleansUpSubscriptionOnMainActor() async {
+        let bag = CancellableBag()
+        let finished = expectation(description: "The subscription is cancelled on the main actor.")
+        finished.assertForOverFulfill = true
+        AnyCancellable {
+            MainActor.assertIsolated()
+            finished.fulfill()
+        }.store(in: bag, as: "subscription")
+
+        await Task.detached {
+            bag.cancelAll()
+            bag.cancelAll()
+        }.value
+
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(result, .completed)
+    }
+
+    @MainActor
+    func testBagRemovesObserverFromItsOriginalCenterOnRelease() {
+        let center = NotificationCenter()
+        let name = Notification.Name("update")
+        let probe = CancellationProbe()
+        let token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+            probe.dufapCancel()
+        }
+        do {
+            let bag = CancellableBag()
+            token.store(in: bag, as: "observer", center: center)
+            withExtendedLifetime(bag) { center.post(name: name, object: nil) }
+        }
+        center.post(name: name, object: nil)
+        XCTAssertEqual(probe.count, 1)
+    }
+
+    func testSameIDCancelsPreviousTask() {
+        let bag = CancellableBag()
+        let first = makeTask()
+        first.store(in: bag, as: "load")
+        let replacement = makeTask()
+        replacement.store(in: bag, as: "load")
+
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertFalse(replacement.isCancelled)
+        bag.cancelAll()
+        XCTAssertTrue(replacement.isCancelled)
+    }
+
+    func testCancelAllRemovesTasksSynchronously() {
+        let bag = CancellableBag()
+        let task = makeTask()
+        task.store(in: bag, as: "load")
         bag.cancelAll()
 
+        XCTAssertTrue(task.isCancelled)
         XCTAssertNil(bag.cancel(id: "load"))
-        await assertCancelled(probe)
     }
 
-    func test_CancellationStoreSameIDCancelsPreviousTask() async {
-        let store = CancellationStore()
-        let first = CancellationProbe()
-
-        await store.add(makeSleepingTask(probe: first), id: "load")
-        await store.add(Task<Void, Never> { }, id: "load")
-
-        await assertCancelled(first)
-        await store.cancelAll()
+    func testBagReleaseCancelsPendingWork() {
+        let task = makeTask()
+        do {
+            let bag = CancellableBag()
+            task.store(in: bag, as: "load")
+        }
+        XCTAssertTrue(task.isCancelled)
     }
 
-    func test_CancellationStoreCancelAllCancelsTasks() async {
-        let store = CancellationStore()
-        let probe = CancellationProbe()
-
-        await store.add(makeSleepingTask(probe: probe), id: "load")
-        await store.cancelAll()
-
-        await assertCancelled(probe)
-    }
-
-    private func makeSleepingTask(probe: CancellationProbe) -> Task<Void, Never> {
+    private func makeTask() -> Task<Void, Never> {
+        // Keep the task pending until the bag cancels it, independent of clock speed.
         Task {
-            await withTaskCancellationHandler {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            } onCancel: {
-                probe.cancel()
-            }
+            let stream = AsyncStream<Void> { _ in }
+            for await _ in stream {}
         }
-    }
-
-    private func assertCancelled(
-        _ probe: CancellationProbe,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) async {
-        for _ in 0..<100 {
-            if probe.isCancelled {
-                return
-            }
-
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-
-        XCTFail("Expected task to be cancelled", file: file, line: line)
     }
 }
 
-private final class CancellationProbe: @unchecked Sendable {
-
+private final class CancellationProbe: DufapCancellable, @unchecked Sendable {
     private let lock = NSLock()
-    private var cancelled = false
+    private var calls = 0
 
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
+    var count: Int { lock.withLock { calls } }
 
-        return cancelled
-    }
+    func dufapCancel() { lock.withLock { calls += 1 } }
+}
 
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
+private struct CancellationCallback: DufapCancellable {
+    let callback: @Sendable () -> Void
+
+    func dufapCancel() { callback() }
 }
