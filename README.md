@@ -4,7 +4,7 @@ Dufap is a macro-powered View-Action-State architecture for SwiftUI. Each screen
 
 [Run Fieldnotes](Demo/README.md) | [Examples](Examples/README.md) | [Architecture](Sources/Dufap/Documentation.docc/Architecture.md) | [Runtime](Sources/Dufap/Documentation.docc/Runtime.md) | [MVVM comparison](Benchmarks/README.md)
 
-**4.0.0-rc.1** is a release candidate. See the [release notes](CHANGELOG.md) and [migration guide](#migration-from-30) before upgrading.
+Upgrading to **4.0.0**? See the [release notes](CHANGELOG.md) and [migration guide](#migration-from-30) for breaking changes.
 
 ## When to use Dufap
 
@@ -110,18 +110,12 @@ extension CounterViewModel: ViewModelProtocol {}
 
 Dufap 4 requires Swift 6.2 or later (Xcode 26+). SwiftPM can resolve SwiftSyntax from 602.0.0 up to, but not including, 605.0.0. The repository lockfile keeps 602.0.0 for reproducible builds. The minimum deployment targets are iOS 15, macOS 13, tvOS 15, watchOS 8 and Mac Catalyst 15.
 
-To try the candidate before publication, point SwiftPM at a local checkout:
+Add Dufap to your package dependencies:
 
 ```swift
 dependencies: [
-    .package(path: "../dufap")
+    .package(url: "https://github.com/AndreKuts/dufap.git", from: "4.0.0")
 ]
-```
-
-After the release tag is published, replace the local dependency with the exact prerelease:
-
-```swift
-.package(url: "https://github.com/AndreKuts/dufap.git", exact: "4.0.0-rc.1")
 ```
 
 Add `.product(name: "Dufap", package: "dufap")` to your target.

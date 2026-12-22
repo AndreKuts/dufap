@@ -1,8 +1,8 @@
 # Release notes
 
-## 4.0.0-rc.1
+## 4.0.0
 
-This prerelease changes the plugin and cancellation APIs. Review the [migration guide](README.md#migration-from-30) before upgrading from 3.0.
+Dufap 4 changes the plugin and cancellation APIs. Review the [migration guide](README.md#migration-from-30) before upgrading from 3.0.
 
 ### Breaking changes
 
