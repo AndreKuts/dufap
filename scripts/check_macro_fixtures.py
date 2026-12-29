@@ -57,7 +57,7 @@ def compile_clients(configuration, products, positive_only):
 
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     command = [
-        "xcrun", "swiftc", "-swift-version", "6", "-parse-as-library",
+        "xcrun", "swiftc", "-parse-as-library",
         "-sdk", sdk, "-target", f"{platform.machine()}-apple-macosx13.0",
         "-package-name", "MacroFixturePackage", "-diagnostic-style", "llvm",
         "-no-color-diagnostics", "-I", str(modules),
@@ -65,6 +65,15 @@ def compile_clients(configuration, products, positive_only):
     ]
     command.extend(["-D", "DEBUG", "-Onone"] if configuration == "debug" else ["-O"])
 
+    if not positive_only:
+        # Check the app's isolation mode without waiting for the simulator job.
+        subprocess.run(command + [
+            "-swift-version", "5", "-default-isolation", "MainActor", "-warnings-as-errors",
+            "-typecheck", str(ROOT / "Fixtures/iOS/App/ClientModel.swift"),
+        ], check=True)
+        print("PASS ClientModel.swift with default MainActor isolation", flush=True)
+
+    command.extend(["-swift-version", "6"])
     with tempfile.TemporaryDirectory(prefix="dufap-macros-") as temp:
         feature = Path(temp) / "MacroFeature.swiftmodule"
         subprocess.run(command + [

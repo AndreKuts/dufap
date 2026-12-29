@@ -7,6 +7,7 @@ This patch keeps the 4.0.0 public runtime API, deployment targets and default ca
 - Use payload-free action labels in the login example. Keep the public masking helpers available to clients.
 - Clarify cancellation, nested plugin dispatch, model lifetime, binding equality and independent task ownership.
 - Give macro diagnostics stable identifiers and highlight ambiguous declarations. Offer a Fix-It for a simple immutable model state. Keep existing explicit client aliases supported.
+- Preserve explicit `nonisolated` action declarations when the client defaults to `MainActor` isolation.
 - Check consumer compilation and add an iOS client that exercises the public API.
 
 ## 4.0.0

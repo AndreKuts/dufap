@@ -394,6 +394,18 @@ final class MacrosTest: XCTestCase {
         )
     }
 
+    func testActionPreservesExplicitNonisolatedConformance() {
+        assertMacroExpansion(
+            myAction.replacingOccurrences(of: "enum MyAction", with: "nonisolated enum MyAction"),
+            expandedSource:
+                myActionExpansion
+                .replacingOccurrences(of: "enum MyAction", with: "nonisolated enum MyAction")
+                .replacingOccurrences(of: "enum SyncAction", with: "nonisolated enum SyncAction")
+                .replacingOccurrences(of: "extension MyAction: ", with: "extension MyAction: nonisolated "),
+            macros: ["Action": ActionMacro.self]
+        )
+    }
+
     func testViewModelPublishesStateAndAddsConformance() {
         assertMacroExpansion(
             myViewModel,
