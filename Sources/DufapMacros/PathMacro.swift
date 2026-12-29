@@ -41,10 +41,8 @@ public enum PathMacro: ExtensionMacro {
 
         let access = declaration.witnessAccess
         let enumName = type.trimmedDescription
-        let conformances = ["Hashable", "Equatable", "Identifiable"]
-            .map { enumDecl.explicitNonisolated + $0 }
-            .joined(separator: ", ")
-        let header = "extension \(enumName): \(conformances)"
+        // Include synthesized witnesses when the client defaults to MainActor isolation.
+        let header = "\(enumDecl.explicitNonisolated)extension \(enumName): Hashable, Equatable, Identifiable"
 
         switch identityMode(from: node) {
         case .case:

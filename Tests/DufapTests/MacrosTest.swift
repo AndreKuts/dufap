@@ -455,9 +455,7 @@ final class MacrosTest: XCTestCase {
                 expandedSource:
                     expansion
                     .replacingOccurrences(of: "enum My", with: "nonisolated enum My")
-                    .replacingOccurrences(
-                        of: "Hashable, Equatable, Identifiable",
-                        with: "nonisolated Hashable, nonisolated Equatable, nonisolated Identifiable"),
+                    .replacingOccurrences(of: "extension My", with: "nonisolated extension My"),
                 macros: ["Pathable": PathMacro.self]
             )
         }
