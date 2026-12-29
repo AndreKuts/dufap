@@ -446,6 +446,23 @@ final class MacrosTest: XCTestCase {
         )
     }
 
+    func testPathablePreservesExplicitNonisolatedConformances() {
+        for (source, expansion) in [
+            (pathMacro, pathMacroExpansion), (valuePathMacro, valuePathMacroExpansion),
+        ] {
+            assertMacroExpansion(
+                source.replacingOccurrences(of: "enum My", with: "nonisolated enum My"),
+                expandedSource:
+                    expansion
+                    .replacingOccurrences(of: "enum My", with: "nonisolated enum My")
+                    .replacingOccurrences(
+                        of: "Hashable, Equatable, Identifiable",
+                        with: "nonisolated Hashable, nonisolated Equatable, nonisolated Identifiable"),
+                macros: ["Pathable": PathMacro.self]
+            )
+        }
+    }
+
     func testPathMacroInvalidIdentityModeEmitsDiagnostic() {
         assertMacroExpansion(
             invalidPathMacro,

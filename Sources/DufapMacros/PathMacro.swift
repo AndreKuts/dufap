@@ -41,6 +41,10 @@ public enum PathMacro: ExtensionMacro {
 
         let access = declaration.witnessAccess
         let enumName = type.trimmedDescription
+        let conformances = ["Hashable", "Equatable", "Identifiable"]
+            .map { enumDecl.explicitNonisolated + $0 }
+            .joined(separator: ", ")
+        let header = "extension \(enumName): \(conformances)"
 
         switch identityMode(from: node) {
         case .case:
@@ -64,9 +68,11 @@ public enum PathMacro: ExtensionMacro {
                     }
                 }
             }
-            return [caseIdentityExtension(enumDecl: enumDecl, enumName: enumName, access: access)]
+            return [
+                caseIdentityExtension(enumDecl: enumDecl, enumName: enumName, header: header, access: access)
+            ]
         case .value:
-            return [valueIdentityExtension(enumName: enumName, access: access)]
+            return [valueIdentityExtension(header: header, access: access)]
         case .invalid:
             context.reportError(
                 .pathIdentity,
@@ -101,6 +107,7 @@ public enum PathMacro: ExtensionMacro {
     private static func caseIdentityExtension(
         enumDecl: EnumDeclSyntax,
         enumName: String,
+        header: String,
         access: String
     ) -> ExtensionDeclSyntax {
         let cases = enumDecl.memberBlock.members
@@ -110,7 +117,7 @@ public enum PathMacro: ExtensionMacro {
             .joined(separator: "\n")
 
         let extensionCode: DeclSyntax = """
-            extension \(raw: enumName): Hashable, Equatable, Identifiable {
+            \(raw: header) {
 
                 \(raw: access)static func == (lhs: \(raw: enumName), rhs: \(raw: enumName)) -> Bool {
                     lhs.index == rhs.index
@@ -135,11 +142,11 @@ public enum PathMacro: ExtensionMacro {
     }
 
     private static func valueIdentityExtension(
-        enumName: String,
+        header: String,
         access: String
     ) -> ExtensionDeclSyntax {
         let extensionCode: DeclSyntax = """
-            extension \(raw: enumName): Hashable, Equatable, Identifiable {
+            \(raw: header) {
 
                 \(raw: access)var id: Self { self }
 

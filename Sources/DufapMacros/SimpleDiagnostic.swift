@@ -106,6 +106,11 @@ extension MemberBlockItemListSyntax {
 }
 
 extension DeclGroupSyntax {
+    // Default MainActor isolation can otherwise affect macro-generated conformances.
+    var explicitNonisolated: String {
+        modifiers.contains { $0.name.text == "nonisolated" } ? "nonisolated " : ""
+    }
+
     var declaredAliases: [String] {
         memberBlock.members.compactMap { $0.decl.as(TypeAliasDeclSyntax.self)?.name.text }
     }

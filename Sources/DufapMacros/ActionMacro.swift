@@ -18,12 +18,6 @@ import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
 
-private extension EnumDeclSyntax {
-    var actionIsolation: String {
-        modifiers.contains { $0.name.text == "nonisolated" } ? "nonisolated " : ""
-    }
-}
-
 public enum ActionMacro: MemberMacro, ExtensionMacro {
     public static func expansion(
         of node: AttributeSyntax,
@@ -116,7 +110,7 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
             }
             result.append(
                 """
-                \(raw: access)\(raw: action.actionIsolation)enum \(raw: type): \(raw: type)Protocol {
+                \(raw: access)\(raw: action.explicitNonisolated)enum \(raw: type): \(raw: type)Protocol {
                     \(raw: access)init?(from original: any ActionProtocol) {
                         guard let original = original as? \(action.name.trimmed) else { return nil }
                         switch original {
@@ -146,10 +140,9 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
             action.memberBlock.members.propertyInEveryBranch("actionName") == nil,
             node.arguments?.as(LabeledExprListSyntax.self)?.isEmpty != false
         else { return [] }
-        // A client with default MainActor isolation can infer an isolated conformance.
         return [
             try ExtensionDeclSyntax(
-                "extension \(type.trimmed): \(raw: action.actionIsolation)ActionProtocol { }")
+                "extension \(type.trimmed): \(raw: action.explicitNonisolated)ActionProtocol { }")
         ]
     }
 

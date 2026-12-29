@@ -20,7 +20,7 @@ python3 scripts/check_macro_fixtures.py --configuration debug --bin-path "$basel
 
 ## Interpret the results
 
-- The runner checks the [iOS client model](../iOS/App/ClientModel.swift) in Swift 5 mode with default `MainActor` isolation before running the Swift 6 fixtures.
+- The runner compiles the [iOS client model](../iOS/App/ClientModel.swift) in Swift 5 and 6 modes with default `MainActor` isolation before running the Swift 6 fixtures.
 - [Feature.swift](Feature.swift) builds a module containing public and package declarations. Each file in [Pass](Pass) is a separate consumer with warnings treated as errors. The runner also compiles a copy of the immutable state example with the suggested edit. [MacroDiagnosticTests](../../Tests/DufapTests/MacroDiagnosticTests.swift) checks the actual Fix-It and stable diagnostic IDs.
 - Each file in [Fail](Fail) contains one regular expression on the line before the expected error. A successful build, a crash, or an unrelated error alone fails the check. Additional compiler diagnostics may vary across Swift versions.
 - [LegacyAliases.swift](Pass/LegacyAliases.swift) preserves a 4.x client in which explicit aliases take precedence. Three independent checks assign the actual wrapper to the annotated type. The Swift compiler verifies the generic arguments, including equivalent aliases. These checks live in the client and add no members or new errors to existing models.

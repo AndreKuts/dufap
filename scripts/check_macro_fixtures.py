@@ -65,16 +65,17 @@ def compile_clients(configuration, products, positive_only):
     ]
     command.extend(["-D", "DEBUG", "-Onone"] if configuration == "debug" else ["-O"])
 
-    if not positive_only:
-        # Check the app's isolation mode without waiting for the simulator job.
-        subprocess.run(command + [
-            "-swift-version", "5", "-default-isolation", "MainActor", "-warnings-as-errors",
-            "-typecheck", str(ROOT / "Fixtures/iOS/App/ClientModel.swift"),
-        ], check=True)
-        print("PASS ClientModel.swift with default MainActor isolation", flush=True)
-
-    command.extend(["-swift-version", "6"])
     with tempfile.TemporaryDirectory(prefix="dufap-macros-") as temp:
+        if not positive_only:
+            # Conformance isolation diagnostics can appear after type checking.
+            for version in ("5", "6"):
+                subprocess.run(command + [
+                    "-swift-version", version, "-default-isolation", "MainActor", "-warnings-as-errors",
+                    "-c", str(ROOT / "Fixtures/iOS/App/ClientModel.swift"), "-o", str(Path(temp) / "ClientModel.o"),
+                ], check=True)
+                print(f"PASS ClientModel.swift with Swift {version} and default MainActor isolation", flush=True)
+
+        command.extend(["-swift-version", "6"])
         feature = Path(temp) / "MacroFeature.swiftmodule"
         subprocess.run(command + [
             "-warnings-as-errors", "-emit-module", "-module-name", "MacroFeature",
