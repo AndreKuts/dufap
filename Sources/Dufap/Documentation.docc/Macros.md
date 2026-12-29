@@ -36,6 +36,8 @@ Import `Combine` or `SwiftUI` in the file that declares the model so the generat
 
 `@ViewModel` adds ``ViewModelProtocol`` conformance, an immutable cancellation bag and a state publisher. It adds `@Published` to the stored `var state` unless the property already has it.
 
+Reserve `bag` and `statePublisher` for the model macro. A simple immutable state declaration offers a Fix-It to change `let` to `var`. Prefer the generated aliases. If a client declares its own `A` or `S`, check the resulting type in a consumer target. A syntax macro cannot resolve arbitrary type aliases.
+
 ## SwiftUI views
 
 Apply `@ViewWith(state: CounterState.self, action: CounterAction.self)` to a SwiftUI struct to add ``ViewProtocol`` conformance. Declare the observed `viewModel` property and its initializer in the view.
@@ -43,6 +45,8 @@ Apply `@ViewWith(state: CounterState.self, action: CounterAction.self)` to a Swi
 ## Route identity
 
 `@Pathable` defaults to case identity. It ignores associated values, so the payload need not be `Hashable`. With `@Pathable(.value)`, the route itself is the identifier and all associated values must be `Hashable`.
+
+The two-way binding checks equality before dispatch. With case identity, replacing `detail(1)` with `detail(2)` compares equal, including inside an array or an optional. The old payload remains. Choose value identity for a navigation path that must observe those changes. Writing the same value again sends no action. Use distinct names for routes with case identity.
 
 ## Conditional cases
 

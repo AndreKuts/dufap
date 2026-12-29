@@ -1,5 +1,14 @@
 # Release notes
 
+## 4.0.1
+
+This patch keeps the 4.0.0 public runtime API, deployment targets and default cancellation behavior.
+
+- Use payload-free action labels in the login example. Keep the public masking helpers available to clients.
+- Clarify cancellation, nested plugin dispatch, model lifetime, binding equality and independent task ownership.
+- Give macro diagnostics stable identifiers and highlight ambiguous declarations. Offer a Fix-It for a simple immutable model state. Keep existing explicit client aliases supported.
+- Check consumer compilation and add an iOS client that exercises the public API.
+
 ## 4.0.0
 
 Dufap 4 changes the plugin and cancellation APIs. Review the [migration guide](README.md#migration-from-30) before upgrading from 3.0.

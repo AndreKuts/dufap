@@ -4,7 +4,7 @@ Dufap is a macro-powered View-Action-State architecture for SwiftUI. Each screen
 
 [Run Fieldnotes](Demo/README.md) | [Examples](Examples/README.md) | [Architecture](Sources/Dufap/Documentation.docc/Architecture.md) | [Runtime](Sources/Dufap/Documentation.docc/Runtime.md) | [MVVM comparison](Benchmarks/README.md)
 
-Upgrading to **4.0.0**? See the [release notes](CHANGELOG.md) and [migration guide](#migration-from-30) for breaking changes.
+**4.0.1** · [Release notes](CHANGELOG.md#401) · [Migration from 3.0](#migration-from-30)
 
 ## When to use Dufap
 
@@ -114,7 +114,7 @@ Add Dufap to your package dependencies:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/AndreKuts/dufap.git", from: "4.0.0")
+    .package(url: "https://github.com/AndreKuts/dufap.git", from: "4.0.1")
 ]
 ```
 
@@ -167,6 +167,8 @@ The concrete model's bag tracks pending actions. Rebuilding a view with the same
 
 An async action replaces pending work with the same `cancelID`. The default key uses `actionName`: the case name for `@Action` and the type name for a manual conformance. A custom `actionName` also changes the default key. To load products in parallel use a custom `cancelID` such as `"product_\(id)"` per product. Never use a secret as an identifier.
 
+See [cancellation keys](Examples/CancellationKeys/CancellationKeys.swift) for independent and shared keys. The [runtime guide](Sources/Dufap/Documentation.docc/Runtime.md#repeated-actions) explains when the model or service should own a request. An early return from a replacement handler can leave the first request cancelled with no result.
+
 ## Privacy logging
 
 The logger and tracer default to the case name for `@Action`, or the type name for manually implemented actions. The default never formats the payload. Use `LoggableAction` only to opt into a custom sanitized description. `PrivacyMask.email(_:)` preserves the domain and first local character. `PrivacyMask.password(_:)` always returns six bullets. Use `PrivacyMask.hidden(_:)` for a fixed mask or omit the field. Plugins still receive the original action. Only register trusted plugins and forward allowlisted fields. See [the login example](Examples/LoginExample/LoginExample.swift).
@@ -216,9 +218,9 @@ See the [action lifecycle](Sources/Dufap/Documentation.docc/Runtime.md#action-li
 
 ## Examples
 
-### Login form with masked logging
+### Login form with payload-free logging
 
-The [login example](Examples/LoginExample/LoginExample.swift) handles typing synchronously and submits asynchronously. Its `LoggableAction` implementation opts into partial masking. The [plugin example](Examples/PluginExamples/PluginExamples.swift) registers a submit observer and enables logging and tracing in debug builds.
+The [login example](Examples/LoginExample/LoginExample.swift) handles typing synchronously and submits asynchronously. Its generated action names omit all typed text, including partially entered addresses. The [plugin example](Examples/PluginExamples/PluginExamples.swift) registers a submit observer and enables logging and tracing in debug builds.
 
 Include both files in the app target. Register the plugins once at startup and keep the view model alive across redraws:
 

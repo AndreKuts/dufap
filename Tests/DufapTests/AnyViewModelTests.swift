@@ -95,6 +95,45 @@ final class AnyViewModelTests: XCTestCase {
         XCTAssertEqual(model.syncMutationCount, 1)
     }
 
+    func testSnapshotReplacementAndResubscriptionForwardOneChangePerObserver() {
+        let model = MockViewModel(state: state)
+        let first = AnyViewModel(model)
+        let second = AnyViewModel(model)
+        var publications: [MockState] = []
+        var directChanges = 0
+        var firstChanges = 0
+        var secondChanges = 0
+        let publisher = model.statePublisher.sink { publications.append($0) }
+        let direct = model.objectWillChange.sink { directChanges += 1 }
+        let primary = first.objectWillChange.sink { firstChanges += 1 }
+        var secondary = second.objectWillChange.sink { secondChanges += 1 }
+        defer {
+            publisher.cancel()
+            direct.cancel()
+            primary.cancel()
+            secondary.cancel()
+        }
+
+        let snapshot = MockState(value: 20, text: "Twenty")
+        model.state = snapshot
+        XCTAssertEqual([directChanges, firstChanges, secondChanges], [1, 1, 1])
+        XCTAssertEqual(publications, [state, snapshot])
+        XCTAssertEqual(first.state, snapshot)
+        XCTAssertEqual(second.state, snapshot)
+
+        secondary.cancel()
+        first.trigger(action: .increment)
+        XCTAssertEqual([directChanges, firstChanges, secondChanges], [2, 2, 1])
+        XCTAssertEqual(second.value, 21)
+        secondary = second.objectWillChange.sink { secondChanges += 1 }
+        second.trigger(action: .increment)
+
+        XCTAssertEqual([directChanges, firstChanges, secondChanges], [3, 3, 2])
+        XCTAssertEqual(publications.map(\.value), [10, 20, 21, 22])
+        XCTAssertEqual(first.state, model.state)
+        XCTAssertEqual(second.state, model.state)
+    }
+
     func testConcurrentCallersProduceOneMainThreadChangePerIncrement() async {
         let wrapper = AnyViewModel(MockViewModel(state: state))
         var changes = 0

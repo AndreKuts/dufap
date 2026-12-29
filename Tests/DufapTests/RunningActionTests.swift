@@ -176,12 +176,19 @@ final class RunningActionTests: XCTestCase {
     }
 
     func testAlreadyCancelledSenderSkipsDispatch() async {
+        let tracer = ActionTracer()
+        ActionPluginRegistry.register(tracer)
         let model = MockViewModel(state: MockState(value: 0, text: ""))
         let wrapper = AnyViewModel(model)
-        let sender = Task { await wrapper.send(.async("skipped")) }
+        let sender = Task {
+            await wrapper.send(.increment)
+            await wrapper.send(.async("skipped"))
+        }
         sender.cancel()
         await sender.value
+        XCTAssertEqual(model.syncMutationCount, 0)
         XCTAssertEqual(model.started, [])
+        XCTAssertTrue(tracer.traces.isEmpty)
     }
 
     func testScheduledActionDoesNotRetainModelBeforeStart() {
@@ -229,6 +236,53 @@ final class RunningActionTests: XCTestCase {
         XCTAssertNil(bag.cancel(id: MockAction.async("").cancelID))
     }
 
+    func testReleasingWrapperBeforeStartPreservesWorkOnLiveModel() async {
+        let completion = expectation(description: "The retained model finishes.")
+        ActionPluginRegistry.register(CompletionObserver(completion: completion))
+        var model: MockViewModel? = MockViewModel(state: MockState(value: 0, text: ""))
+        let modelReleased = { [weak model] in model == nil }
+        var wrapper = model.map { AnyViewModel($0) }
+        let wrapperReleased = { [weak wrapper] in wrapper == nil }
+
+        wrapper?.trigger(action: .refresh("complete"))
+        wrapper = nil
+        XCTAssertTrue(wrapperReleased())
+        let result = await XCTWaiter.fulfillment(of: [completion], timeout: 2)
+
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(model?.state.text, "complete")
+        model = nil
+        XCTAssertTrue(modelReleased())
+    }
+
+    func testRunningHandlerReleasesModelWhenOnlyBagSurvives() async {
+        let gate = Gate()
+        let completion = expectation(description: "The running handler returns.")
+        let tracer = ActionTracer()
+        ActionPluginRegistry.register(tracer)
+        ActionPluginRegistry.register(CompletionObserver(completion: completion))
+        var model: MockViewModel? = MockViewModel(state: MockState(value: 0, text: ""))
+        model?.onStart = { _ in await gate.pause() }
+        let bag = model?.bag
+        let modelReleased = { [weak model] in model == nil }
+        var wrapper = model.map { AnyViewModel($0) }
+        let wrapperReleased = { [weak wrapper] in wrapper == nil }
+
+        wrapper?.trigger(action: .refresh("complete"))
+        await gate.waitForStart()
+        wrapper = nil
+        model = nil
+        XCTAssertTrue(wrapperReleased())
+        XCTAssertFalse(modelReleased())
+        gate.resume()
+        let result = await XCTWaiter.fulfillment(of: [completion], timeout: 2)
+
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(tracer.traces.map(\.phase), [.willTrigger, .didTrigger])
+        XCTAssertNil(bag?.cancel(id: MockAction.refresh("").cancelID))
+        XCTAssertTrue(modelReleased())
+    }
+
     func testReplacementUsesOriginalPluginSnapshot() async {
         let first = ActionTracer()
         let second = ActionTracer()
@@ -262,11 +316,15 @@ final class RunningActionTests: XCTestCase {
 }
 
 @MainActor
-private final class Gate {
+final class Gate {
     private var continuation: CheckedContinuation<Void, Never>?
+    private var resumed = false
     private let started = XCTestExpectation(description: "The handler reaches the gate.")
 
     func pause() async {
+        // A failed start expectation must not leave a late handler suspended forever.
+        guard !resumed else { return }
+        guard continuation == nil else { return XCTFail("A gate can suspend only one handler.") }
         await withCheckedContinuation {
             continuation = $0
             started.fulfill()
@@ -279,6 +337,7 @@ private final class Gate {
     }
 
     func resume() {
+        resumed = true
         continuation?.resume()
         continuation = nil
     }

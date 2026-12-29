@@ -64,7 +64,35 @@ jobs:
             swift package --enable-experimental-prebuilts resolve swift-syntax --version "$SYNTAX"
             cp Package.resolved .build/ci.resolved
           fi
+          jq '.pins[] | select(.identity == "swift-syntax") | .state' Package.resolved
           jq -e --arg v "$SYNTAX" 'any(.pins[]; .identity == "swift-syntax" and .state.version == $v)' Package.resolved
 
       - name: Test Dufap and Fieldnotes
         run: swift test -c "$CONFIGURATION" --enable-experimental-prebuilts --disable-automatic-resolution
+
+      - name: Compile macro clients and check expected diagnostics
+        run: python3 scripts/check_macro_fixtures.py --configuration "$CONFIGURATION"
+
+  ios-client:
+    name: iOS public client
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Test CI result handling
+        run: python3 -B -m unittest discover -s scripts/tests -v
+
+      - name: Run UI tests and build the MainActor client
+        run: python3 scripts/check_ios_client.py --results "$RUNNER_TEMP/dufap-ios"
+
+      - name: Preserve iOS results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: dufap-ios-results
+          path: ${{ runner.temp }}/dufap-ios
+          retention-days: 7
+          if-no-files-found: warn

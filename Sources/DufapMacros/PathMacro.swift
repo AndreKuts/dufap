@@ -33,7 +33,9 @@ public enum PathMacro: ExtensionMacro {
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
         guard let enumDecl = declaration.as(EnumDeclSyntax.self) else {
-            context.reportError("`@Pathable` can only be applied to enums.", at: node)
+            context.reportError(
+                .pathTarget,
+                "`@Pathable` can only be applied to enums.", at: node)
             return []
         }
 
@@ -43,14 +45,32 @@ public enum PathMacro: ExtensionMacro {
         switch identityMode(from: node) {
         case .case:
             if let block = enumDecl.memberBlock.members.conditionalCases {
-                context.reportError("Move `#if` outside the `@Pathable` enum or use `.value`.", at: block)
+                context.reportError(
+                    .pathConditionalCases,
+                    "Move `#if` outside the `@Pathable` enum or use `.value`.", at: block)
                 return []
+            }
+            var names: Set<String> = []
+            for member in enumDecl.memberBlock.members {
+                guard let cases = member.decl.as(EnumCaseDeclSyntax.self) else { continue }
+                for element in cases.elements {
+                    let name = element.name.identifier?.name ?? element.name.text
+                    if !names.insert(name).inserted {
+                        context.reportError(
+                            .pathOverload,
+                            "Rename overloaded route `\(name)` for case identity or use `@Pathable(.value)`.",
+                            at: element.name)
+                        return []
+                    }
+                }
             }
             return [caseIdentityExtension(enumDecl: enumDecl, enumName: enumName, access: access)]
         case .value:
             return [valueIdentityExtension(enumName: enumName, access: access)]
         case .invalid:
-            context.reportError("`@Pathable` supports `.case` and `.value` identity modes.", at: node)
+            context.reportError(
+                .pathIdentity,
+                "`@Pathable` supports `.case` and `.value` identity modes.", at: node)
             return []
         }
     }

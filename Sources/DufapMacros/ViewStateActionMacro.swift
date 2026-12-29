@@ -28,6 +28,7 @@ public enum ViewStateActionMacro: ExtensionMacro {
     ) throws -> [ExtensionDeclSyntax] {
         guard declaration.is(StructDeclSyntax.self) else {
             context.reportError(
+                .viewTarget,
                 "`@ViewWith` can only be applied to a struct. "
                     + "Use `@ViewWith(state: MyState.self, action: MyAction.self)` on a SwiftUI view.",
                 at: node)
@@ -37,6 +38,7 @@ public enum ViewStateActionMacro: ExtensionMacro {
             args.map({ $0.label?.text }) == ["state", "action"]
         else {
             context.reportError(
+                .viewArguments,
                 "`@ViewWith` requires state and action types. "
                     + "Use `@ViewWith(state: MyState.self, action: MyAction.self)`.",
                 at: node)
@@ -44,6 +46,7 @@ public enum ViewStateActionMacro: ExtensionMacro {
         }
         guard let state = args.first?.metatypeName, let action = args.last?.metatypeName else {
             context.reportError(
+                .viewMetatype,
                 "`@ViewWith` arguments must use `.self`. "
                     + "Use `@ViewWith(state: MyState.self, action: MyAction.self)`.",
                 at: node)

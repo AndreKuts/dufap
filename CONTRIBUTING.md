@@ -74,3 +74,15 @@ Before tagging a release, also run `swift test -c release` and verify a clean co
 The root tests build the examples and exercise the library and Fieldnotes screens. Run `swift build --package-path Demo` for changes to the standalone app. Follow the [benchmark instructions](Benchmarks/README.md) for performance changes. Check the [CI matrix](.github/workflows/ci.yml) when changing SwiftSyntax compatibility.
 
 Review every changed file, including new files. Check comments, headings, links, table alignment and matching terminology by hand. Formatting tools cannot verify that a comment or an example still describes the implementation.
+
+## Consumer checks
+
+After the package tests, compile the [macro fixtures](Fixtures/Macros/README.md) using the same toolchain and configuration. The [iOS client](Fixtures/iOS/README.md) imports the package by local path. Its three UI tests exercise typing, navigation, late responses and screen dismissal. The runner also builds the app in Swift 5 mode with default main actor isolation.
+
+```sh
+python3 -B -m unittest discover -s scripts/tests -v
+python3 scripts/check_macro_fixtures.py --configuration debug
+python3 scripts/check_ios_client.py
+```
+
+The Python tests check the runners with synthetic inputs. Actual consumer builds require Xcode. The iOS runner selects an available iPhone simulator and prints the path to its fresh results directory. Use `--device` to specify the simulator UDID.
