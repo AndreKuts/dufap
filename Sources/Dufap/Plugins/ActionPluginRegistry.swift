@@ -17,6 +17,8 @@
 import Foundation
 
 /// Observes dispatch and its outcome inline on the main actor.
+/// A `willTrigger` callback runs before the async task enters the bag.
+/// Defer follow-up actions until the current dispatch returns to avoid nesting replacements.
 public protocol ActionPlugin: Sendable {
     @MainActor
     func receive(_ event: ActionLifecycleEvent)

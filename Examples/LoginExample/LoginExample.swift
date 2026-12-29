@@ -24,19 +24,6 @@ nonisolated enum LoginExampleAction {
     }
 }
 
-extension LoginExampleAction: LoggableAction {
-    var logDescription: String {
-        switch self {
-        case .emailChanged(let email):
-            return "emailChanged(\(PrivacyMask.email(email)))"
-        case .passwordChanged(let password):
-            return "passwordChanged(\(PrivacyMask.password(password)))"
-        case .submitTapped:
-            return "submitTapped"
-        }
-    }
-}
-
 @MainActor
 @ViewModel(action: LoginExampleAction.self)
 final class LoginExampleViewModel {

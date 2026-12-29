@@ -47,6 +47,23 @@ final class ActionPluginRegistryTests: XCTestCase {
         XCTAssertEqual(tracer.traces.map(\.phase), [.willTrigger, .didTrigger])
     }
 
+    func testConcurrentRegistrationDeduplicatesAnInstanceAndAValueType() async {
+        let tracer = ActionTracer()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<50 {
+                group.addTask {
+                    ActionPluginRegistry.register(tracer)
+                    ActionPluginRegistry.register(LoggerActionPlugin())
+                }
+            }
+        }
+
+        let plugins = ActionPluginRegistry.all()
+        XCTAssertEqual(plugins.count, 2)
+        XCTAssertTrue(plugins.contains { ($0 as? ActionTracer) === tracer })
+        XCTAssertTrue(plugins.contains { $0 is LoggerActionPlugin })
+    }
+
     func testValuePluginsRegisterOncePerTypeUntilRemoved() {
         ActionPluginRegistry.register(LoggerActionPlugin())
         ActionPluginRegistry.register(LoggerActionPlugin(logsDidTrigger: false))

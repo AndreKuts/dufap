@@ -33,24 +33,48 @@ public enum PathMacro: ExtensionMacro {
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
         guard let enumDecl = declaration.as(EnumDeclSyntax.self) else {
-            context.reportError("`@Pathable` can only be applied to enums.", at: node)
+            context.reportError(
+                .pathTarget,
+                "`@Pathable` can only be applied to enums.", at: node)
             return []
         }
 
         let access = declaration.witnessAccess
         let enumName = type.trimmedDescription
+        // Include synthesized witnesses when the client defaults to MainActor isolation.
+        let header = "\(enumDecl.explicitNonisolated)extension \(enumName): Hashable, Equatable, Identifiable"
 
         switch identityMode(from: node) {
         case .case:
             if let block = enumDecl.memberBlock.members.conditionalCases {
-                context.reportError("Move `#if` outside the `@Pathable` enum or use `.value`.", at: block)
+                context.reportError(
+                    .pathConditionalCases,
+                    "Move `#if` outside the `@Pathable` enum or use `.value`.", at: block)
                 return []
             }
-            return [caseIdentityExtension(enumDecl: enumDecl, enumName: enumName, access: access)]
+            var names: Set<String> = []
+            for member in enumDecl.memberBlock.members {
+                guard let cases = member.decl.as(EnumCaseDeclSyntax.self) else { continue }
+                for element in cases.elements {
+                    let name = element.name.identifier?.name ?? element.name.text
+                    if !names.insert(name).inserted {
+                        context.reportError(
+                            .pathOverload,
+                            "Rename overloaded route `\(name)` for case identity or use `@Pathable(.value)`.",
+                            at: element.name)
+                        return []
+                    }
+                }
+            }
+            return [
+                caseIdentityExtension(enumDecl: enumDecl, enumName: enumName, header: header, access: access)
+            ]
         case .value:
-            return [valueIdentityExtension(enumName: enumName, access: access)]
+            return [valueIdentityExtension(header: header, access: access)]
         case .invalid:
-            context.reportError("`@Pathable` supports `.case` and `.value` identity modes.", at: node)
+            context.reportError(
+                .pathIdentity,
+                "`@Pathable` supports `.case` and `.value` identity modes.", at: node)
             return []
         }
     }
@@ -81,6 +105,7 @@ public enum PathMacro: ExtensionMacro {
     private static func caseIdentityExtension(
         enumDecl: EnumDeclSyntax,
         enumName: String,
+        header: String,
         access: String
     ) -> ExtensionDeclSyntax {
         let cases = enumDecl.memberBlock.members
@@ -90,7 +115,7 @@ public enum PathMacro: ExtensionMacro {
             .joined(separator: "\n")
 
         let extensionCode: DeclSyntax = """
-            extension \(raw: enumName): Hashable, Equatable, Identifiable {
+            \(raw: header) {
 
                 \(raw: access)static func == (lhs: \(raw: enumName), rhs: \(raw: enumName)) -> Bool {
                     lhs.index == rhs.index
@@ -115,11 +140,11 @@ public enum PathMacro: ExtensionMacro {
     }
 
     private static func valueIdentityExtension(
-        enumName: String,
+        header: String,
         access: String
     ) -> ExtensionDeclSyntax {
         let extensionCode: DeclSyntax = """
-            extension \(raw: enumName): Hashable, Equatable, Identifiable {
+            \(raw: header) {
 
                 \(raw: access)var id: Self { self }
 

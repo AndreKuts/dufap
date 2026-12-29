@@ -67,6 +67,105 @@ final class CancellationTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedBackgroundCancellationPreservesEntryAddedByCleanup() async {
+        let bag = CancellableBag()
+        let finished = expectation(description: "Cleanup stores a replacement under the original key.")
+        finished.assertForOverFulfill = true
+        let replacement = CancellationProbe()
+        AnyCancellable { [weak bag] in
+            MainActor.assertIsolated()
+            bag?.add(id: "subscription", replacement)
+            finished.fulfill()
+        }.store(in: bag, as: "subscription")
+
+        await Task.detached {
+            let removed = bag.cancel(id: "subscription")
+            removed?.dufapCancel()
+        }.value
+
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(replacement.count, 0)
+        bag.cancelAll()
+        XCTAssertEqual(replacement.count, 1)
+    }
+
+    @MainActor
+    func testSubscriptionReplacementAndBagReleaseCancelRetainedTokensOnce() {
+        let previous = CancellationProbe()
+        let current = CancellationProbe()
+        let first = AnyCancellable {
+            MainActor.assertIsolated()
+            previous.dufapCancel()
+        }
+        let second = AnyCancellable {
+            MainActor.assertIsolated()
+            current.dufapCancel()
+        }
+
+        withExtendedLifetime((first, second)) {
+            do {
+                let bag = CancellableBag()
+                first.store(in: bag, as: "subscription")
+                second.store(in: bag, as: "subscription")
+                XCTAssertEqual(previous.count, 1)
+                withExtendedLifetime(bag) { XCTAssertEqual(current.count, 0) }
+            }
+            XCTAssertEqual(previous.count, 1)
+            XCTAssertEqual(current.count, 1)
+        }
+    }
+
+    @MainActor
+    func testObservationReplacementAndBagReleaseInvalidateRetainedKVOTokens() {
+        let source = ObservableCounter()
+        let previous = CancellationProbe()
+        let current = CancellationProbe()
+        let first = source.observe(\.value) { _, _ in previous.dufapCancel() }
+
+        source.value = 1
+        let second = source.observe(\.value) { _, _ in current.dufapCancel() }
+        withExtendedLifetime((first, second)) {
+            do {
+                let bag = CancellableBag()
+                first.store(in: bag, as: "counter")
+                second.store(in: bag, as: "counter")
+                withExtendedLifetime(bag) { source.value = 2 }
+            }
+            source.value = 3
+            XCTAssertEqual(previous.count, 1)
+            XCTAssertEqual(current.count, 1)
+        }
+    }
+
+    @MainActor
+    func testReplacingObserverRemovesItFromItsOriginalCenter() {
+        let first = NotificationCenter()
+        let second = NotificationCenter()
+        let name = Notification.Name("update")
+        let previous = CancellationProbe()
+        let current = CancellationProbe()
+        let bag = CancellableBag()
+        let old = first.addObserver(forName: name, object: nil, queue: nil) { _ in
+            previous.dufapCancel()
+        }
+        old.store(in: bag, as: "observer", center: first)
+        first.post(name: name, object: nil)
+        let new = second.addObserver(forName: name, object: nil, queue: nil) { _ in
+            current.dufapCancel()
+        }
+        new.store(in: bag, as: "observer", center: second)
+
+        first.post(name: name, object: nil)
+        second.post(name: name, object: nil)
+        bag.cancelAll()
+        second.post(name: name, object: nil)
+
+        XCTAssertEqual(previous.count, 1)
+        XCTAssertEqual(current.count, 1)
+    }
+
+    @MainActor
     func testBagRemovesObserverFromItsOriginalCenterOnRelease() {
         let center = NotificationCenter()
         let name = Notification.Name("update")
@@ -122,6 +221,11 @@ final class CancellationTests: XCTestCase {
             for await _ in stream {}
         }
     }
+}
+
+private final class ObservableCounter: NSObject {
+    @objc
+    dynamic var value = 0
 }
 
 private final class CancellationProbe: DufapCancellable, @unchecked Sendable {

@@ -394,6 +394,18 @@ final class MacrosTest: XCTestCase {
         )
     }
 
+    func testActionPreservesExplicitNonisolatedConformance() {
+        assertMacroExpansion(
+            myAction.replacingOccurrences(of: "enum MyAction", with: "nonisolated enum MyAction"),
+            expandedSource:
+                myActionExpansion
+                .replacingOccurrences(of: "enum MyAction", with: "nonisolated enum MyAction")
+                .replacingOccurrences(of: "enum SyncAction", with: "nonisolated enum SyncAction")
+                .replacingOccurrences(of: "extension MyAction: ", with: "extension MyAction: nonisolated "),
+            macros: ["Action": ActionMacro.self]
+        )
+    }
+
     func testViewModelPublishesStateAndAddsConformance() {
         assertMacroExpansion(
             myViewModel,
@@ -432,6 +444,21 @@ final class MacrosTest: XCTestCase {
             expandedSource: valuePathMacroExpansion,
             macros: ["Pathable": PathMacro.self]
         )
+    }
+
+    func testPathablePreservesExplicitNonisolatedConformances() {
+        for (source, expansion) in [
+            (pathMacro, pathMacroExpansion), (valuePathMacro, valuePathMacroExpansion),
+        ] {
+            assertMacroExpansion(
+                source.replacingOccurrences(of: "enum My", with: "nonisolated enum My"),
+                expandedSource:
+                    expansion
+                    .replacingOccurrences(of: "enum My", with: "nonisolated enum My")
+                    .replacingOccurrences(of: "extension My", with: "nonisolated extension My"),
+                macros: ["Pathable": PathMacro.self]
+            )
+        }
     }
 
     func testPathMacroInvalidIdentityModeEmitsDiagnostic() {

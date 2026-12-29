@@ -27,38 +27,49 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
     ) throws -> [DeclSyntax] {
         guard let action = declaration.as(EnumDeclSyntax.self) else {
             context.reportError(
+                .actionTarget,
                 "`@Action` can only be applied to an enum. Use `@Action enum MyAction { ... }`.", at: node)
             return []
         }
         guard node.arguments?.as(LabeledExprListSyntax.self)?.isEmpty != false else {
             context.reportError(
+                .actionArguments,
                 "`@Action` does not take arguments. Use `@Action enum MyAction { ... }`.", at: node)
             return []
         }
 
         let members = action.memberBlock.members
         if let block = members.conditionalCases {
-            context.reportError("Move `#if` outside the `@Action` enum to select its cases.", at: block)
+            context.reportError(
+                .actionConditionalCases,
+                "Move `#if` outside the `@Action` enum to select its cases.", at: block)
             return []
         }
         let cases = members.compactMap { $0.decl.as(EnumCaseDeclSyntax.self) }.flatMap(\.elements)
         let names = Set(cases.map { $0.name.caseName })
         guard names.count == cases.count else {
-            context.reportError("`@Action` requires distinct case names. Rename overloaded cases.", at: node)
+            context.reportError(
+                .actionOverload,
+                "`@Action` requires distinct case names. Rename overloaded cases.", at: node)
             return []
         }
 
-        let properties = members.compactMap { $0.decl.as(VariableDeclSyntax.self) }
-            .filter { !$0.modifiers.contains { $0.name.text == "static" } }
-            .flatMap(\.bindings)
-        func property(_ name: String) -> PatternBindingSyntax? {
-            properties.first { $0.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == name }
+        for name in ["triggerMode", "actionName"] {
+            if let block = members.propertyInEveryBranch(name) {
+                context.reportError(
+                    .actionConditionalProperty,
+                    "Declare `\(name)` once in the enum body or move `#if` outside the `@Action` enum.",
+                    at: block)
+                return []
+            }
         }
 
+        let triggerMode = members.instanceProperty("triggerMode")
         var asyncNames: Set<String> = []
-        if let mode = property("triggerMode") {
+        if let mode = triggerMode {
             guard let parsed = asyncCases(in: mode, names: names) else {
                 context.reportError(
+                    .actionMode,
                     "Use `.sync`, `.async` or an exhaustive `switch self` in `triggerMode`. "
                         + "Match each case by name without conditions.",
                     at: mode)
@@ -70,10 +81,10 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
         let access = declaration.witnessAccess
         var result: [DeclSyntax] = []
         // Reserve the default witness so a separate extension cannot silently change the mode.
-        if property("triggerMode") == nil {
+        if triggerMode == nil {
             result.append("\(raw: access)var triggerMode: TriggerMode { .sync }")
         }
-        if property("actionName") == nil {
+        if members.instanceProperty("actionName") == nil {
             let labels = cases.map { element in
                 let name = element.name.text
                 let label = element.name.caseName
@@ -99,7 +110,7 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
             }
             result.append(
                 """
-                \(raw: access)enum \(raw: type): \(raw: type)Protocol {
+                \(raw: access)\(raw: action.explicitNonisolated)enum \(raw: type): \(raw: type)Protocol {
                     \(raw: access)init?(from original: any ActionProtocol) {
                         guard let original = original as? \(action.name.trimmed) else { return nil }
                         switch original {
@@ -125,9 +136,14 @@ public enum ActionMacro: MemberMacro, ExtensionMacro {
     ) throws -> [ExtensionDeclSyntax] {
         guard let action = declaration.as(EnumDeclSyntax.self),
             action.memberBlock.members.conditionalCases == nil,
+            action.memberBlock.members.propertyInEveryBranch("triggerMode") == nil,
+            action.memberBlock.members.propertyInEveryBranch("actionName") == nil,
             node.arguments?.as(LabeledExprListSyntax.self)?.isEmpty != false
         else { return [] }
-        return [try ExtensionDeclSyntax("extension \(type.trimmed): ActionProtocol { }")]
+        return [
+            try ExtensionDeclSyntax(
+                "extension \(type.trimmed): \(raw: action.explicitNonisolated)ActionProtocol { }")
+        ]
     }
 
     private static func conversion(_ element: EnumCaseElementSyntax) -> String {

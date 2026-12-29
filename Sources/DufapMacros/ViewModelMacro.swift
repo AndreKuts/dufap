@@ -14,6 +14,7 @@
 //  limitations under the License.
 //
 
+import SwiftDiagnostics
 import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
@@ -40,7 +41,9 @@ public enum ViewModelMacro: ExtensionMacro, MemberMacro, MemberAttributeMacro, P
         conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
-        guard declaration.is(ClassDeclSyntax.self), actionType(node) != nil else { return [] }
+        guard declaration.is(ClassDeclSyntax.self), actionType(node) != nil,
+            declaration.memberBlock.members.contains(where: { isState($0.decl) })
+        else { return [] }
         return [try ExtensionDeclSyntax("extension \(type.trimmed): ViewModelProtocol { }")]
     }
 
@@ -52,18 +55,30 @@ public enum ViewModelMacro: ExtensionMacro, MemberMacro, MemberAttributeMacro, P
     ) throws -> [DeclSyntax] {
         guard let model = declaration.as(ClassDeclSyntax.self) else {
             context.reportError(
+                .modelTarget,
                 "Apply `@ViewModel` to a class annotated with `@MainActor`.", at: node)
             return []
         }
         guard let action = actionType(node, context: context) else { return [] }
         guard declaration.attributes.containsAttribute("MainActor") else {
-            context.reportError("Add `@MainActor` to the class annotated with `@ViewModel`.", at: node)
+            context.reportError(
+                .modelMainActor,
+                "Add `@MainActor` to the class annotated with `@ViewModel`.", at: node)
             return []
         }
-        guard declaration.memberBlock.members.contains(where: { isState($0.decl) }) else {
-            context.reportError(
-                "`@ViewModel` requires a stored state property. Declare `var state = MyState()`.", at: node)
+        let declarations = declaration.memberBlock.members
+        guard declarations.contains(where: { isState($0.decl) }) else {
+            reportInvalidState(in: declarations, attribute: node, context: context)
             return []
+        }
+        for name in ["bag", "statePublisher"] {
+            if let conflict = declarations.instanceProperty(name) {
+                context.reportError(
+                    .modelProperty,
+                    "`@ViewModel` generates `\(name)`. Remove or rename the existing property.",
+                    at: conflict)
+                return []
+            }
         }
 
         let access = declaration.witnessAccess
@@ -102,6 +117,37 @@ public enum ViewModelMacro: ExtensionMacro, MemberMacro, MemberAttributeMacro, P
         } == true
     }
 
+    private struct MutableStateFix: FixItMessage {
+        let message = "Replace `let` with `var`."
+        var fixItID: MessageID { MessageID(domain: "Dufap", id: "model.mutable-state") }
+    }
+
+    private static func reportInvalidState(
+        in members: MemberBlockItemListSyntax, attribute: AttributeSyntax, context: some MacroExpansionContext
+    ) {
+        let message = "`@ViewModel` requires a stored state property. Declare `var state = MyState()`."
+        for member in members {
+            guard let variable = member.decl.as(VariableDeclSyntax.self),
+                let binding = variable.bindings.first(where: { $0.pattern.trimmedDescription == "state" })
+            else { continue }
+            let token = variable.bindingSpecifier
+            guard token.text == "let", variable.bindings.count == 1, variable.attributes.isEmpty,
+                !variable.modifiers.contains(where: { ["class", "static"].contains($0.name.text) })
+            else {
+                context.reportError(.modelState, message, at: binding.pattern)
+                return
+            }
+            let replacement = TokenSyntax.keyword(
+                .var, leadingTrivia: token.leadingTrivia, trailingTrivia: token.trailingTrivia)
+            let fix = FixIt(
+                message: MutableStateFix(),
+                changes: [.replace(oldNode: Syntax(token), newNode: Syntax(replacement))])
+            context.reportError(.modelState, message, at: token, fixIts: [fix])
+            return
+        }
+        context.reportError(.modelState, message, at: attribute)
+    }
+
     private static func actionType(
         _ node: AttributeSyntax, context: (any MacroExpansionContext)? = nil
     ) -> String? {
@@ -109,11 +155,13 @@ public enum ViewModelMacro: ExtensionMacro, MemberMacro, MemberAttributeMacro, P
             let argument = args.first, argument.label?.text == "action"
         else {
             context?.reportError(
+                .modelArguments,
                 "`@ViewModel` requires an action type. Use `@ViewModel(action: MyAction.self)`.", at: node)
             return nil
         }
         guard let name = argument.metatypeName else {
             context?.reportError(
+                .modelMetatype,
                 "`@ViewModel` action argument must use `.self`. Use `@ViewModel(action: MyAction.self)`.",
                 at: argument)
             return nil

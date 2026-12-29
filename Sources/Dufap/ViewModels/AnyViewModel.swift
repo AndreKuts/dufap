@@ -55,6 +55,8 @@ public class AnyViewModel<S: StateProtocol, A: ActionProtocol>: ObservableObject
 
     /// Waits for this handler and forwards caller cancellation only to this run.
     /// A caller already cancelled at entry does not dispatch the action.
+    /// Cancelling the caller requests task cancellation. Its bag entry remains until
+    /// the handler returns, an explicit removal or a replacement under the same key.
     public func send(_ action: A) async {
         guard !Task.isCancelled, let task = dispatch(action) else { return }
         await withTaskCancellationHandler {
@@ -105,6 +107,8 @@ public class AnyViewModel<S: StateProtocol, A: ActionProtocol>: ObservableObject
     }
 
     /// Returns a binding that sends an action only when the new value differs from state.
+    /// With `@Pathable(.case)`, changing only a route's payload compares equal.
+    /// Use `@Pathable(.value)` when a new payload should trigger an action.
     public func binding<Value: Equatable>(
         _ keyPath: WritableKeyPath<S, Value>,
         onChange: @escaping (Value) -> A
